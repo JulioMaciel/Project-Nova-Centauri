@@ -1,0 +1,629 @@
+[gd_scene format=3 uid="uid://d2mkfq85un3wo"]
+
+[ext_resource type="Texture2D" uid="uid://dx4lhr6l3dx16" path="res://art_deprecated/ref_east.png" id="2_3k6nj"]
+[ext_resource type="PackedScene" uid="uid://df56wbydes6kf" path="res://art/soil_dry.tscn" id="3_7xdm4"]
+[ext_resource type="Texture2D" uid="uid://b1lg2723lggnb" path="res://art_deprecated/ref_south.png" id="4_82po7"]
+[ext_resource type="PackedScene" uid="uid://bknj0kr5fjvqo" path="res://art/soil_rich.tscn" id="4_wbv52"]
+[ext_resource type="Texture2D" uid="uid://bto4jkq0sod8d" path="res://art/clipboard/clipboard_20260510_180219.png" id="5_wbv52"]
+[ext_resource type="Script" uid="uid://cs5ugpbi1kpd3" path="res://addons/polygon2d_bordered/bordered_polygon_2d.gd" id="6_0ygtt"]
+
+[node name="art" type="Node2D" unique_id=892375767]
+
+[node name="frame" type="Line2D" parent="." unique_id=920825006]
+points = PackedVector2Array(0, 128, 0, 0, 128, 0, 128, 128)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="human" type="Node2D" parent="." unique_id=1036594951]
+
+[node name="ref_south" type="Sprite2D" parent="human" unique_id=1388226807]
+visible = false
+modulate = Color(1, 1, 1, 0.31764707)
+position = Vector2(2, -62.00002)
+scale = Vector2(0.11131387, 0.111313865)
+texture = ExtResource("4_82po7")
+
+[node name="south" type="Node2D" parent="human" unique_id=2039563398]
+visible = false
+
+[node name="body" type="Polygon2D" parent="human/south" unique_id=1496785095]
+polygon = PackedVector2Array(61, 127, 58, 126, 53, 122, 47, 116, 43, 110, 39, 103, 36, 95, 33, 82, 33, 75, 35, 68, 37, 65, 42, 61, 50, 58, 55, 57, 73, 57, 78, 58, 85, 60, 91, 65, 93, 68, 95, 76, 95, 82, 92, 95, 89, 103, 85, 110, 81, 116, 75, 122, 70, 126, 67, 127)
+metadata/polygon2d_mirror_axis_x = 64.0
+metadata/polygon2d_mirror_mode = false
+
+[node name="border" type="Line2D" parent="human/south/body" unique_id=12623145]
+points = PackedVector2Array(61, 127, 58, 126, 53, 122, 47, 116, 43, 110, 39, 103, 36, 95, 33, 82, 33, 75, 35, 68, 37, 65, 42, 61, 50, 58, 55, 57, 73, 57, 78, 58, 85, 60, 91, 65, 93, 68, 95, 76, 95, 82, 92, 95, 89, 103, 85, 110, 81, 116, 75, 122, 70, 126, 67, 127)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="shirt" type="Polygon2D" parent="human/south" unique_id=92989308]
+polygon = PackedVector2Array(45, 113, 43, 110, 39, 103, 36, 95, 33, 82, 33, 75, 35, 68, 37, 65, 42, 61, 49, 59, 52, 63, 55, 65, 57, 66, 62, 67, 66, 67, 71, 66, 73, 65, 76, 63, 79, 59, 85, 60, 91, 65, 93, 68, 95, 76, 95, 82, 92, 95, 89, 103, 85, 110, 83, 113)
+metadata/polygon2d_mirror_axis_x = 64.0
+metadata/polygon2d_mirror_mode = false
+
+[node name="border" type="Line2D" parent="human/south/shirt" unique_id=1581559406]
+points = PackedVector2Array(61, 127, 58, 126, 53, 122, 47, 116, 43, 110, 39, 103, 36, 95, 33, 82, 33, 75, 35, 68, 37, 65, 42, 61, 50, 58, 55, 57, 73, 57, 78, 58, 85, 60, 91, 65, 93, 68, 95, 76, 95, 82, 92, 95, 89, 103, 85, 110, 81, 116, 75, 122, 70, 126, 67, 127)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="pants" type="Polygon2D" parent="human/south" unique_id=652026462]
+polygon = PackedVector2Array(67, 127, 61, 127, 58, 126, 53, 122, 47, 116, 45, 113, 83, 113, 81, 116, 75, 122, 70, 126)
+
+[node name="border" type="Line2D" parent="human/south/pants" unique_id=1611075273]
+points = PackedVector2Array(67, 127, 61, 127, 58, 126, 53, 122, 47, 116, 45, 113, 83, 113, 81, 116, 75, 122, 70, 126)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="head" type="Polygon2D" parent="human/south" unique_id=482110807]
+polygon = PackedVector2Array(62, 67, 57, 66, 55, 65, 52, 63, 49, 59, 47, 55, 46, 51, 44, 51, 42, 50, 41, 47, 41, 43, 42, 41, 44, 41, 45, 42, 45, 35, 47, 27, 51, 22, 57, 19, 71, 19, 77, 22, 81, 27, 83, 35, 83, 42, 84, 41, 86, 41, 87, 43, 87, 47, 86, 50, 84, 51, 82, 51, 81, 55, 79, 59, 76, 63, 73, 65, 71, 66, 66, 67)
+
+[node name="border" type="Line2D" parent="human/south/head" unique_id=249419898]
+points = PackedVector2Array(62, 67, 57, 66, 55, 65, 52, 63, 49, 59, 47, 55, 46, 51, 44, 51, 42, 50, 41, 47, 41, 43, 42, 41, 44, 41, 45, 42, 45, 35, 47, 27, 51, 22, 57, 19, 71, 19, 77, 22, 81, 27, 83, 35, 83, 42, 84, 41, 86, 41, 87, 43, 87, 47, 86, 50, 84, 51, 82, 51, 81, 55, 79, 59, 76, 63, 73, 65, 71, 66, 66, 67)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="hair" type="Polygon2D" parent="human/south" unique_id=1663085957]
+polygon = PackedVector2Array(46, 40, 45, 41, 45, 35, 45, 26, 47, 19, 51, 12, 55, 9, 57, 8, 61, 8, 64, 7, 66, 5, 65, 7, 63, 9, 66, 9, 69, 8, 72, 6, 69, 10, 70, 10, 75, 8, 81, 4, 83, 1, 84, 3, 83, 6, 79, 10, 82, 9, 86, 5, 84, 10, 82, 13, 84, 13, 88, 12, 87, 15, 86, 17, 85, 18, 83, 19, 89, 21, 88, 23, 86, 24, 84, 24, 88, 28, 90, 29, 88, 30, 85, 31, 82, 30, 83, 31, 87, 33, 86, 34, 85, 35, 83, 35, 83, 40, 81, 39, 79, 35, 73, 32, 68, 28, 65, 25, 63, 24, 60, 24, 56, 25, 53, 26, 50, 30, 49, 33, 47, 37)
+uv = PackedVector2Array(-1334, 2)
+
+[node name="border" type="Line2D" parent="human/south/hair" unique_id=958757186]
+points = PackedVector2Array(46, 40, 45, 41, 45, 35, 45, 26, 47, 19, 51, 12, 55, 9, 57, 8, 61, 8, 64, 7, 66, 5, 65, 7, 63, 9, 66, 9, 69, 8, 72, 6, 69, 10, 70, 10, 75, 8, 81, 4, 83, 1, 84, 3, 83, 6, 79, 10, 82, 9, 86, 5, 84, 10, 82, 13, 84, 13, 88, 12, 87, 15, 86, 17, 85, 18, 83, 19, 89, 21, 88, 23, 86, 24, 84, 24, 88, 28, 90, 29, 88, 30, 85, 31, 82, 30, 83, 31, 87, 33, 86, 34, 85, 35, 83, 35, 83, 40, 81, 39, 79, 35, 73, 32, 68, 28, 65, 25, 63, 24, 60, 24, 56, 25, 53, 26, 50, 30, 49, 33, 47, 37)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="eyebrown" type="Polygon2D" parent="human/south" unique_id=1194671583]
+color = Color(0, 0, 0, 1)
+antialiased = true
+polygon = PackedVector2Array(59, 40, 60, 39, 60, 38, 59, 37, 54, 36, 52, 37, 50, 40, 53, 39, 55, 39)
+
+[node name="eye" type="Polygon2D" parent="human/south" unique_id=263582476]
+color = Color(0, 0, 0, 1)
+polygon = PackedVector2Array(58, 42, 57, 41, 55.030075, 41, 53, 41, 52, 42, 52, 46, 53, 49, 54, 50, 56, 50, 57, 49, 58, 47)
+
+[node name="belt" type="Polygon2D" parent="human/south" unique_id=1576772485]
+polygon = PackedVector2Array(43, 110, 47, 116, 50, 119, 58, 120, 70, 120, 78, 119, 81, 116, 85, 110, 80, 111, 67, 112, 61, 112, 48, 111)
+
+[node name="border" type="Line2D" parent="human/south/belt" unique_id=1663001436]
+points = PackedVector2Array(43, 110, 47, 116, 50, 119, 58, 120, 70, 120, 78, 119, 81, 116, 85, 110, 80, 111, 67, 112, 61, 112, 48, 111)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="shoulder" type="Polygon2D" parent="human/south" unique_id=57018509]
+polygon = PackedVector2Array(50, 67, 44, 65, 39, 62, 34, 66, 31, 70, 29, 77, 29, 85, 31, 91, 38, 87, 41, 84, 42, 77, 44, 73)
+
+[node name="border" type="Line2D" parent="human/south/shoulder" unique_id=539894905]
+points = PackedVector2Array(50, 67, 44, 65, 39, 62, 34, 66, 31, 70, 29, 77, 29, 85, 31, 91, 38, 87, 41, 84, 42, 77, 44, 73)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="hand" type="Polygon2D" parent="human/south" unique_id=1754168263]
+polygon = PackedVector2Array(51, 102, 52, 99, 52, 96, 51, 92, 50, 90, 47, 88, 43, 88, 39, 91, 38, 94, 38, 97, 39, 100, 42, 103, 45, 104, 48, 104)
+
+[node name="border" type="Line2D" parent="human/south/hand" unique_id=1375657514]
+points = PackedVector2Array(51, 102, 52, 99, 52, 96, 51, 92, 50, 90, 47, 88, 43, 88, 39, 91, 38, 94, 38, 97, 39, 100, 42, 103, 45, 104, 48, 104)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="ref_east" type="Sprite2D" parent="human" unique_id=897220801]
+visible = false
+position = Vector2(0, -65)
+scale = Vector2(0.43164068, 0.43164068)
+texture = ExtResource("2_3k6nj")
+
+[node name="east" type="Node2D" parent="human" unique_id=1136622320]
+visible = false
+
+[node name="body" type="Polygon2D" parent="human/east" unique_id=1973538702]
+polygon = PackedVector2Array(59, 127, 54, 126, 48, 122, 44, 117, 41, 112, 40, 108, 39, 103, 38, 95, 38, 85, 40, 75, 41, 71, 43, 65, 46, 60, 50, 56, 56, 54, 62, 54, 68, 55, 74, 58, 82, 66, 84, 69, 86, 76, 86, 86, 85, 92, 82, 104, 77, 115, 74, 120, 70, 124, 65, 127)
+metadata/polygon2d_mirror_axis_x = 64.0
+metadata/polygon2d_mirror_mode = false
+
+[node name="border" type="Line2D" parent="human/east/body" unique_id=1434773538]
+points = PackedVector2Array(59, 127, 54, 126, 48, 122, 44, 117, 41, 112, 40, 108, 39, 103, 38, 95, 38, 85, 40, 75, 41, 71, 43, 65, 46, 60, 50, 56, 56, 54, 62, 54, 68, 55, 74, 58, 82, 66, 84, 69, 86, 76, 86, 86, 85, 92, 82, 104, 77, 115, 74, 120, 70, 124, 65, 127)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="shirt" type="Polygon2D" parent="human/east" unique_id=1435127184]
+polygon = PackedVector2Array(41, 112, 40, 108, 39, 103, 38, 95, 38, 85, 40, 75, 41, 71, 43, 65, 46, 60, 50, 56, 56, 54, 62, 54, 68, 55, 74, 58, 82, 66, 84, 69, 86, 76, 86, 86, 85, 92, 82, 104, 77, 115, 74, 120, 42, 114)
+metadata/polygon2d_mirror_axis_x = 64.0
+metadata/polygon2d_mirror_mode = false
+
+[node name="border" type="Line2D" parent="human/east/shirt" unique_id=569265310]
+points = PackedVector2Array(41, 112, 40, 108, 39, 103, 38, 95, 38, 85, 40, 75, 41, 71, 43, 65, 46, 60, 50, 56, 56, 54, 62, 54, 68, 55, 74, 58, 82, 66, 84, 69, 86, 76, 86, 86, 85, 92, 82, 104, 77, 115, 74, 120, 42, 114)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="pants" type="Polygon2D" parent="human/east" unique_id=1832111565]
+polygon = PackedVector2Array(59, 127, 54, 126, 48, 122, 44, 117, 42, 114, 74, 120, 70, 124, 65, 127)
+metadata/polygon2d_mirror_axis_x = 64.0
+metadata/polygon2d_mirror_mode = false
+
+[node name="border" type="Line2D" parent="human/east/pants" unique_id=2090025503]
+points = PackedVector2Array(59, 127, 54, 126, 48, 122, 44, 117, 42, 114, 74, 120, 70, 124, 65, 127)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="head" type="Polygon2D" parent="human/east" unique_id=1234095968]
+polygon = PackedVector2Array(50, 56, 47, 54, 45, 52, 42, 48, 40, 42, 39, 36, 39, 30, 40, 22, 43, 17, 46, 14, 52, 11, 59, 10, 66, 10, 72, 11, 75, 13, 78, 16, 79, 19, 80, 24, 80, 30, 80, 37, 81, 40, 85, 44, 81, 51, 80, 55, 79, 59, 76, 61, 70, 61, 62, 60, 55, 58)
+
+[node name="border" type="Line2D" parent="human/east/head" unique_id=255840630]
+points = PackedVector2Array(50, 56, 47, 54, 45, 52, 42, 48, 40, 42, 39, 36, 39, 30, 40, 22, 43, 17, 46, 14, 52, 11, 59, 10, 66, 10, 72, 11, 75, 13, 78, 16, 79, 19, 80, 24, 80, 30, 80, 37, 81, 40, 85, 44, 81, 51, 80, 55, 79, 59, 76, 61, 70, 61, 62, 60, 55, 58)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="hair" type="Polygon2D" parent="human/east" unique_id=42919494]
+polygon = PackedVector2Array(44, 50, 42, 48, 40, 42, 39, 36, 39, 30, 40, 22, 43, 17, 45, 11, 49, 6, 54, 3, 53, 6, 62, 3, 59, 6, 73, 2, 68, 6, 78, 4, 76, 8, 82, 8, 78, 11, 85, 13, 81, 15, 85, 18, 81, 19, 85, 22, 82, 23, 84, 25, 80, 24, 80, 30, 78, 27, 74, 23, 66.769684, 22.999985, 60, 23, 59, 25, 58, 34, 55, 31, 54, 30, 51, 30, 48, 32, 47, 35, 48, 38, 49, 42, 49, 46, 47, 49, 46, 50)
+
+[node name="border" type="Line2D" parent="human/east/hair" unique_id=2020637427]
+points = PackedVector2Array(44, 50, 42, 48, 40, 42, 39, 36, 39, 30, 40, 22, 43, 17, 45, 11, 49, 6, 54, 3, 53, 6, 62, 3, 59, 6, 73, 2, 68, 6, 78, 4, 76, 8, 82, 8, 78, 11, 85, 13, 81, 15, 85, 18, 81, 19, 85, 22, 82, 23, 84, 25, 80, 24, 80, 30, 78, 27, 74, 23, 66.769684, 22.999985, 60, 23, 59, 25, 58, 34, 55, 31, 54, 30, 51, 30, 48, 32, 47, 35, 48, 38, 49, 42, 49, 46, 47, 49, 46, 50)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="eyebrown" type="Polygon2D" parent="human/east" unique_id=1113507679]
+color = Color(0, 0, 0, 1)
+antialiased = true
+polygon = PackedVector2Array(77, 34, 78, 33, 78, 32, 77, 31, 72, 30, 70, 31, 68, 34, 71, 33, 73, 33)
+
+[node name="eye" type="Polygon2D" parent="human/east" unique_id=97520429]
+color = Color(0, 0, 0, 1)
+polygon = PackedVector2Array(77, 36, 76, 35, 74.030075, 35, 72, 35, 71, 36, 71, 40, 72, 43, 73, 44, 75, 44, 76, 43, 77, 41)
+
+[node name="belt" type="Polygon2D" parent="human/east" unique_id=324805454]
+polygon = PackedVector2Array(39, 103, 41, 112, 42, 114, 45, 115, 54, 118, 66, 120, 74, 120, 77, 115, 78, 113, 70, 113, 55, 110, 46, 107)
+
+[node name="border" type="Line2D" parent="human/east/belt" unique_id=1552993466]
+points = PackedVector2Array(39, 103, 41, 112, 42, 114, 45, 115, 54, 118, 66, 120, 74, 120, 77, 115, 78, 113, 70, 113, 55, 110, 46, 107)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="shoulder" type="Polygon2D" parent="human/east" unique_id=249772861]
+polygon = PackedVector2Array(70, 69, 68, 66, 66, 64, 62, 63, 56, 63, 51, 66, 48, 71, 46, 76, 46, 80, 49, 86, 53, 89, 57, 90, 62, 89, 67, 87, 71, 83, 72, 79, 71, 72)
+
+[node name="border" type="Line2D" parent="human/east/shoulder" unique_id=805311951]
+points = PackedVector2Array(70, 69, 68, 66, 66, 64, 62, 63, 56, 63, 51, 66, 48, 71, 46, 76, 46, 80, 49, 86, 53, 89, 57, 90, 62, 89, 67, 87, 71, 83, 72, 79, 71, 72)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="hand" type="Polygon2D" parent="human/east" unique_id=544578081]
+polygon = PackedVector2Array(73, 98, 73, 95, 72, 92, 69, 88, 64, 87, 56, 88, 53, 90, 51, 95, 51, 99, 53, 102, 56, 104, 66, 104, 70, 103, 72, 101)
+
+[node name="@Line2D@221011" type="Line2D" parent="human/east/hand" unique_id=1786483577]
+points = PackedVector2Array(73, 98, 73, 95, 72, 92, 69, 88, 64, 87, 56, 88, 53, 90, 51, 95, 51, 99, 53, 102, 56, 104, 66, 104, 70, 103, 72, 101)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="north" type="Node2D" parent="human" unique_id=1526121999]
+visible = false
+
+[node name="body" type="Polygon2D" parent="human/north" unique_id=2095938232]
+polygon = PackedVector2Array(61, 127, 58, 126, 53, 122, 47, 116, 43, 110, 39, 103, 36, 95, 33, 82, 33, 75, 35, 68, 37, 65, 42, 61, 50, 58, 55, 57, 73, 57, 78, 58, 85, 60, 91, 65, 93, 68, 95, 76, 95, 82, 92, 95, 89, 103, 85, 110, 81, 116, 75, 122, 70, 126, 67, 127)
+metadata/polygon2d_mirror_axis_x = 64.0
+metadata/polygon2d_mirror_mode = false
+
+[node name="border" type="Line2D" parent="human/north/body" unique_id=424168458]
+points = PackedVector2Array(61, 127, 58, 126, 53, 122, 47, 116, 43, 110, 39, 103, 36, 95, 33, 82, 33, 75, 35, 68, 37, 65, 42, 61, 50, 58, 55, 57, 73, 57, 78, 58, 85, 60, 91, 65, 93, 68, 95, 76, 95, 82, 92, 95, 89, 103, 85, 110, 81, 116, 75, 122, 70, 126, 67, 127)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="pants" type="Polygon2D" parent="human/north" unique_id=203479975]
+polygon = PackedVector2Array(67, 127, 61, 127, 58, 126, 53, 122, 47, 116, 45, 113, 83, 113, 81, 116, 75, 122, 70, 126)
+
+[node name="border" type="Line2D" parent="human/north/pants" unique_id=656218068]
+points = PackedVector2Array(67, 127, 61, 127, 58, 126, 53, 122, 47, 116, 45, 113, 83, 113, 81, 116, 75, 122, 70, 126)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="shirt" type="Polygon2D" parent="human/north" unique_id=587360642]
+polygon = PackedVector2Array(45, 113, 43, 110, 39, 103, 36, 95, 33, 82, 33, 75, 35, 68, 37, 65, 42, 61, 49, 59, 52, 63, 55, 65, 57, 66, 62, 67, 66, 67, 71, 66, 73, 65, 76, 63, 79, 59, 85, 60, 91, 65, 93, 68, 95, 76, 95, 82, 92, 95, 89, 103, 85, 110, 83, 113)
+metadata/polygon2d_mirror_axis_x = 64.0
+metadata/polygon2d_mirror_mode = false
+
+[node name="border" type="Line2D" parent="human/north/shirt" unique_id=1335133728]
+points = PackedVector2Array(61, 127, 58, 126, 53, 122, 47, 116, 43, 110, 39, 103, 36, 95, 33, 82, 33, 75, 35, 68, 37, 65, 42, 61, 50, 58, 55, 57, 73, 57, 78, 58, 85, 60, 91, 65, 93, 68, 95, 76, 95, 82, 92, 95, 89, 103, 85, 110, 81, 116, 75, 122, 70, 126, 67, 127)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="head" type="Polygon2D" parent="human/north" unique_id=1199188270]
+polygon = PackedVector2Array(62, 67, 57, 66, 55, 65, 52, 63, 49, 59, 47, 55, 46, 51, 44, 51, 42, 50, 41, 47, 41, 43, 42, 41, 44, 41, 45, 42, 45, 35, 47, 27, 51, 22, 57, 19, 71, 19, 77, 22, 81, 27, 83, 35, 83, 42, 84, 41, 86, 41, 87, 43, 87, 47, 86, 50, 84, 51, 82, 51, 81, 55, 79, 59, 76, 63, 73, 65, 71, 66, 66, 67)
+
+[node name="border" type="Line2D" parent="human/north/head" unique_id=248840994]
+points = PackedVector2Array(62, 67, 57, 66, 55, 65, 52, 63, 49, 59, 47, 55, 46, 51, 44, 51, 42, 50, 41, 47, 41, 43, 42, 41, 44, 41, 45, 42, 45, 35, 47, 27, 51, 22, 57, 19, 71, 19, 77, 22, 81, 27, 83, 35, 83, 42, 84, 41, 86, 41, 87, 43, 87, 47, 86, 50, 84, 51, 82, 51, 81, 55, 79, 59, 76, 63, 73, 65, 71, 66, 66, 67)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="hair" type="Polygon2D" parent="human/north" unique_id=2021278851]
+polygon = PackedVector2Array(81, 55, 79, 59, 76, 63, 71, 66, 66, 67, 62, 67, 57, 66, 55, 65, 52, 63, 49, 59, 47, 55, 46, 51, 45, 40, 45, 35, 43, 35, 42, 34, 41, 33, 45, 31, 46, 30, 43, 31, 40, 30, 38, 29, 40, 28, 44, 24, 42, 24, 40, 23, 39, 21, 45, 19, 43, 18, 42, 17, 41, 15, 40, 12, 44, 13, 46, 13, 44, 10, 42, 5, 46, 9, 49, 10, 45, 6, 44, 3, 45, 1, 47, 4, 53, 8, 58, 10, 59, 10, 56, 6, 59, 8, 62, 9, 65, 9, 63, 7, 62, 5, 64, 7, 67, 8, 71, 8, 73, 9, 77, 12, 81, 19, 83, 26, 83, 35, 83, 41, 82, 51)
+uv = PackedVector2Array(-1334, 2)
+
+[node name="border" type="Line2D" parent="human/north/hair" unique_id=1369973066]
+points = PackedVector2Array(81, 55, 79, 59, 76, 63, 71, 66, 66, 67, 62, 67, 57, 66, 55, 65, 52, 63, 49, 59, 47, 55, 46, 51, 45, 40, 45, 35, 43, 35, 42, 34, 41, 33, 45, 31, 46, 30, 43, 31, 40, 30, 38, 29, 40, 28, 44, 24, 42, 24, 40, 23, 39, 21, 45, 19, 43, 18, 42, 17, 41, 15, 40, 12, 44, 13, 46, 13, 44, 10, 42, 5, 46, 9, 49, 10, 45, 6, 44, 3, 45, 1, 47, 4, 53, 8, 58, 10, 59, 10, 56, 6, 59, 8, 62, 9, 65, 9, 63, 7, 62, 5, 64, 7, 67, 8, 71, 8, 73, 9, 77, 12, 81, 19, 83, 26, 83, 35, 83, 41, 82, 51)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="belt" type="Polygon2D" parent="human/north" unique_id=76590510]
+polygon = PackedVector2Array(43, 110, 47, 116, 50, 119, 58, 120, 70, 120, 78, 119, 81, 116, 85, 110, 80, 111, 67, 112, 61, 112, 48, 111)
+
+[node name="border" type="Line2D" parent="human/north/belt" unique_id=1462695609]
+points = PackedVector2Array(43, 110, 47, 116, 50, 119, 58, 120, 70, 120, 78, 119, 81, 116, 85, 110, 80, 111, 67, 112, 61, 112, 48, 111)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="shoulder" type="Polygon2D" parent="human/north" unique_id=508222572]
+polygon = PackedVector2Array(50, 67, 44, 65, 39, 62, 34, 66, 31, 70, 29, 77, 29, 85, 31, 91, 38, 87, 41, 84, 42, 77, 44, 73)
+
+[node name="border" type="Line2D" parent="human/north/shoulder" unique_id=1653131148]
+points = PackedVector2Array(50, 67, 44, 65, 39, 62, 34, 66, 31, 70, 29, 77, 29, 85, 31, 91, 38, 87, 41, 84, 42, 77, 44, 73)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="soil" type="Node2D" parent="." unique_id=324392507]
+
+[node name="dry" parent="soil" unique_id=1278242360 instance=ExtResource("3_7xdm4")]
+visible = false
+
+[node name="dry_seamless" type="Node2D" parent="soil" unique_id=964679234]
+visible = false
+
+[node name="dry2" parent="soil/dry_seamless" unique_id=1592218469 instance=ExtResource("3_7xdm4")]
+position = Vector2(-128, 0)
+
+[node name="dry3" parent="soil/dry_seamless" unique_id=314180083 instance=ExtResource("3_7xdm4")]
+position = Vector2(0, 128)
+
+[node name="dry4" parent="soil/dry_seamless" unique_id=311488075 instance=ExtResource("3_7xdm4")]
+position = Vector2(-128, 128)
+
+[node name="dry5" parent="soil/dry_seamless" unique_id=695015600 instance=ExtResource("3_7xdm4")]
+position = Vector2(128, 128)
+
+[node name="dry6" parent="soil/dry_seamless" unique_id=943096320 instance=ExtResource("3_7xdm4")]
+position = Vector2(128, 0)
+
+[node name="dry7" parent="soil/dry_seamless" unique_id=1715964691 instance=ExtResource("3_7xdm4")]
+position = Vector2(128, -128)
+
+[node name="dry8" parent="soil/dry_seamless" unique_id=407102871 instance=ExtResource("3_7xdm4")]
+position = Vector2(0, -128)
+
+[node name="dry9" parent="soil/dry_seamless" unique_id=1307140156 instance=ExtResource("3_7xdm4")]
+position = Vector2(-128, -128)
+
+[node name="rich" parent="soil" unique_id=536848882 instance=ExtResource("4_wbv52")]
+visible = false
+
+[node name="rich_seamless" type="Node2D" parent="soil" unique_id=2015878139]
+visible = false
+
+[node name="rich2" parent="soil/rich_seamless" unique_id=1163240325 instance=ExtResource("4_wbv52")]
+position = Vector2(-128, 0)
+
+[node name="rich3" parent="soil/rich_seamless" unique_id=701941163 instance=ExtResource("4_wbv52")]
+position = Vector2(128, 0)
+
+[node name="rich4" parent="soil/rich_seamless" unique_id=397072531 instance=ExtResource("4_wbv52")]
+position = Vector2(0, -128)
+
+[node name="rich5" parent="soil/rich_seamless" unique_id=434874629 instance=ExtResource("4_wbv52")]
+position = Vector2(0, 128)
+
+[node name="rich6" parent="soil/rich_seamless" unique_id=779718849 instance=ExtResource("4_wbv52")]
+position = Vector2(-128, -128)
+
+[node name="rich7" parent="soil/rich_seamless" unique_id=978477443 instance=ExtResource("4_wbv52")]
+position = Vector2(128, -128)
+
+[node name="rich8" parent="soil/rich_seamless" unique_id=1126618371 instance=ExtResource("4_wbv52")]
+position = Vector2(-128, 128)
+
+[node name="rich9" parent="soil/rich_seamless" unique_id=285455736 instance=ExtResource("4_wbv52")]
+position = Vector2(128, 128)
+
+[node name="plant" type="Node2D" parent="." unique_id=38137393]
+
+[node name="grass_a" type="Polygon2D" parent="plant" unique_id=21093166]
+visible = false
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(18, 116, 12, 104, 14, 86, 20, 116)
+
+[node name="Polygon2D" type="Polygon2D" parent="plant/grass_a" unique_id=1493715353]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(24, 94, 14, 76, 16, 64, 22, 84, 26, 94)
+
+[node name="Polygon2D2" type="Polygon2D" parent="plant/grass_a" unique_id=1823788320]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(46, 110, 54, 98, 56, 80, 52, 92, 50, 72, 48, 92, 44, 110)
+
+[node name="Polygon2D3" type="Polygon2D" parent="plant/grass_a" unique_id=239133252]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(70, 98, 64, 76, 70, 52, 70, 78, 76, 100)
+
+[node name="Polygon2D4" type="Polygon2D" parent="plant/grass_a" unique_id=1908424832]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(92, 108, 100, 90, 98, 70, 96, 88, 90, 62, 94, 94, 88, 108)
+
+[node name="Polygon2D5" type="Polygon2D" parent="plant/grass_a" unique_id=765835093]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(120, 104, 118, 68, 114, 104)
+
+[node name="Polygon2D6" type="Polygon2D" parent="plant/grass_a" unique_id=2068544759]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(4, 64, 8, 54, 14, 34, 16, 46, 6, 64)
+
+[node name="Polygon2D7" type="Polygon2D" parent="plant/grass_a" unique_id=1728579753]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(46, 80, 42, 62, 40, 42, 38, 62, 34, 50, 36, 68, 44, 80)
+
+[node name="Polygon2D8" type="Polygon2D" parent="plant/grass_a" unique_id=25899243]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(54, 70, 60, 48, 60, 22, 66, 46, 60, 68)
+
+[node name="Polygon2D9" type="Polygon2D" parent="plant/grass_a" unique_id=898451220]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(90, 78, 84, 64, 88, 32, 82, 58, 80, 40, 78, 60, 86, 78)
+
+[node name="Polygon2D10" type="Polygon2D" parent="plant/grass_a" unique_id=1145416446]
+color = Color(0.4553023, 0.60980785, 0.29422808, 1)
+polygon = PackedVector2Array(110, 74, 106, 38, 104, 74)
+
+[node name="tree_b" type="Node2D" parent="plant" unique_id=327749116]
+
+[node name="adult" type="Polygon2D" parent="plant/tree_b" unique_id=587937795]
+visible = false
+color = Color(0.93303996, 0.86837363, 0.8776981, 1)
+polygon = PackedVector2Array(8, 118, 12, 92, 34, 86, 42, 74, 54, 10, 50, -12, 84, -12, 78, 10, 92, 72, 94, 84, 114, 92, 124, 114, 108, 106, 102, 122, 92, 108, 82, 122, 70, 100, 66, 120, 50, 100, 48, 120, 34, 104, 32, 120, 22, 104)
+
+[node name="border" type="Line2D" parent="plant/tree_b/adult" unique_id=514497321]
+points = PackedVector2Array(8, 118, 12, 92, 34, 86, 42, 74, 54, 10, 50, -12, 84, -12, 78, 10, 92, 72, 94, 84, 114, 92, 124, 114, 108, 106, 102, 122, 92, 108, 82, 122, 70, 100, 66, 120, 50, 100, 48, 120, 34, 104, 32, 120, 22, 104)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="Polygon2D" type="Polygon2D" parent="plant/tree_b/adult" unique_id=509466908]
+color = Color(0.81841594, 0.5449914, 0.6316437, 1)
+polygon = PackedVector2Array(68, -6, 44, -8, 28, 10, 18, 26, 26, 50, 6, 36, 4, 6, 16, -28, 48, -54, 82, -62, 106, -48, 116, -26, 124, 10, 118, 46, 102, 26, 106, 6, 94, -8)
+
+[node name="border" type="Line2D" parent="plant/tree_b/adult/Polygon2D" unique_id=1638608062]
+points = PackedVector2Array(68, -6, 44, -8, 28, 10, 18, 26, 26, 50, 6, 36, 4, 6, 16, -28, 48, -54, 82, -62, 106, -48, 116, -26, 124, 10, 118, 46, 102, 26, 106, 6, 94, -8)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="fruit_in_plant" type="Polygon2D" parent="plant/tree_b" unique_id=1741331082]
+visible = false
+color = Color(0.72538966, 0.8164007, 0.26711738, 1)
+polygon = PackedVector2Array(20, -6, 26, -2, 30, -8, 22, -18)
+
+[node name="fruit_extracted" type="Polygon2D" parent="plant/tree_b" unique_id=553466699]
+visible = false
+color = Color(0.72538966, 0.8164007, 0.26711738, 1)
+polygon = PackedVector2Array(58, 70, 68, 86, 78, 70, 66, 28)
+
+[node name="border" type="Line2D" parent="plant/tree_b/fruit_extracted" unique_id=1714995311]
+points = PackedVector2Array(58, 70, 68, 86, 78, 70, 66, 28)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="tree_a" type="Node2D" parent="plant" unique_id=924504217]
+
+[node name="adult" type="Polygon2D" parent="plant/tree_a" unique_id=317629075]
+visible = false
+color = Color(0.22344708, 0.1343323, 0.08241431, 1)
+polygon = PackedVector2Array(6, 124, 22, 114, 24, 122, 28, 112, 32, 118, 44, 124, 36, 114, 40, 110, 50, 124, 46, 114, 48, 108, 54, 118, 68, 126, 60, 114, 56, 108, 64, 110, 72, 124, 68, 106, 74, 120, 86, 124, 78, 118, 74, 108, 84, 116, 98, 124, 88, 112, 100, 120, 116, 124, 102, 116, 94, 104, 84, 96, 82, 78, 84, 36, 98, 6, 20, 4, 28, 36, 32, 74, 28, 98, 14, 110)
+
+[node name="border" type="Line2D" parent="plant/tree_a/adult" unique_id=668563049]
+points = PackedVector2Array(6, 124, 22, 114, 24, 122, 28, 112, 32, 118, 44, 124, 36, 114, 40, 110, 50, 124, 46, 114, 48, 108, 54, 118, 68, 126, 60, 114, 56, 108, 64, 110, 72, 124, 68, 106, 74, 120, 86, 124, 78, 118, 74, 108, 84, 116, 98, 124, 88, 112, 100, 120, 116, 124, 102, 116, 94, 104, 84, 96, 82, 78, 84, 36, 98, 6, 20, 4, 28, 36, 32, 74, 28, 98, 14, 110)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="Polygon2D" type="Polygon2D" parent="plant/tree_a/adult" unique_id=2055870596]
+color = Color(6.858632e-06, 0.551186, 0.27236864, 1)
+polygon = PackedVector2Array(38, 18, 32, 36, 12, 44, 2, 32, 16, 16, 4, 10, 22, -8, 6, -24, 12, -48, 34, -42, 32, -64, 58, -76, 70, -58, 78, -72, 98, -68, 94, -60, 112, -70, 124, -54, 126, -28, 102, -12, 122, 4, 108, 36, 98, 20, 80, 34, 70, 14, 54, 34)
+
+[node name="border" type="Line2D" parent="plant/tree_a/adult/Polygon2D" unique_id=1940679476]
+points = PackedVector2Array(38, 18, 32, 36, 12, 44, 2, 32, 16, 16, 4, 10, 22, -8, 6, -24, 12, -48, 34, -42, 32, -64, 58, -76, 70, -58, 78, -72, 98, -68, 94, -60, 112, -70, 124, -54, 126, -28, 102, -12, 122, 4, 108, 36, 98, 20, 80, 34, 70, 14, 54, 34)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="fruit_in_plant" type="Polygon2D" parent="plant/tree_a" unique_id=1408082422]
+visible = false
+color = Color(0.9999966, 0.5015961, 0.44135064, 1)
+polygon = PackedVector2Array(28, 10, 40, 14, 46, 6, 38, -2, 28, -2)
+
+[node name="fruit_extracted" type="Polygon2D" parent="plant/tree_a" unique_id=1251662006]
+visible = false
+color = Color(0.9999966, 0.5015961, 0.44135064, 1)
+polygon = PackedVector2Array(44, 78, 82, 92, 100, 68, 80, 46, 44, 46)
+
+[node name="border" type="Line2D" parent="plant/tree_a/fruit_extracted" unique_id=2081607573]
+points = PackedVector2Array(44, 78, 82, 92, 100, 68, 80, 46, 44, 46)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="rocks" type="Node2D" parent="." unique_id=528261951]
+
+[node name="rock_a" type="Node2D" parent="rocks" unique_id=859674258]
+
+[node name="deposit" type="Polygon2D" parent="rocks/rock_a" unique_id=1136866635]
+visible = false
+position = Vector2(-1, 0)
+color = Color(0.13725491, 0.12941177, 0.16862746, 1)
+polygon = PackedVector2Array(16, 114, 10, 110, 6, 102, 6, 90, 8, 86, 14, 82, 18, 78, 14, 74, 14, 52, 18, 46, 26, 44, 30, 40, 46, 38, 50, 36, 50, 28, 66, 5, 86, 5, 98, 17, 100, 44, 112, 44, 122, 58, 122, 72, 126, 76, 126, 98, 120, 102, 120, 108, 124, 110, 124, 116, 112, 124, 100, 124, 84, 114, 82, 110, 80, 110, 70, 124, 64, 124, 60, 120, 46, 120, 40, 108, 35.731796, 112.26822, 30, 112, 26, 114)
+vertex_colors = PackedColorArray(0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1)
+
+[node name="Polygon2D" type="Polygon2D" parent="rocks/rock_a/deposit" unique_id=2009327841]
+color = Color(0.32941177, 0.3137255, 0.34509805, 1)
+polygon = PackedVector2Array(96, 17, 76, 40, 76, 64, 98, 44)
+
+[node name="Polygon2D2" type="Polygon2D" parent="rocks/rock_a/deposit" unique_id=690333148]
+color = Color(0.80784315, 0.8, 0.7607843, 1)
+polygon = PackedVector2Array(96, 17, 85, 6, 67, 6, 52, 28, 76, 40)
+
+[node name="Polygon2D4" type="Polygon2D" parent="rocks/rock_a/deposit" unique_id=2079488402]
+color = Color(0.72156864, 0.70980394, 0.6313726, 1)
+polygon = PackedVector2Array(94, 17, 85, 6, 67, 6, 54, 28, 76, 38)
+
+[node name="Polygon2D3" type="Polygon2D" parent="rocks/rock_a/deposit" unique_id=1279384888]
+color = Color(0.6431373, 0.63529414, 0.59607846, 1)
+polygon = PackedVector2Array(52, 28, 76, 40, 76, 64, 51, 58)
+
+[node name="clipboard_20260510_180219" type="Sprite2D" parent="rocks/rock_a" unique_id=427483796]
+position = Vector2(64, 64)
+scale = Vector2(0.35068494, 0.34688345)
+texture = ExtResource("5_wbv52")
+
+[node name="BorderedPolygon2D" type="Polygon2D" parent="rocks/rock_a" unique_id=1965767743]
+polygon = PackedVector2Array(130, 16, 118, 32, 108, 39, 112, 65, 107, 79, 123, 74, 132, 65, 132, 19)
+vertex_colors = PackedColorArray(0.39215687, 0.39607844, 0.38431373, 1, 0.45882353, 0.44705883, 0.45490196, 1, 0.5254902, 0.5254902, 0.50980395, 1, 0.3764706, 0.3647059, 0.3882353, 1, 0.2915955, 0.27850342, 0.3046875, 1, 0.31050363, 0.29611444, 0.32489276, 1, 0.32941177, 0.3137255, 0.34509805, 1, 0.36078432, 0.35490197, 0.3647059, 1)
+script = ExtResource("6_0ygtt")
+colors = PackedColorArray(1, 1, 1, 1, 0.890625, 0.4487915, 0.5937681, 1, 0.52928334, 0.38627625, 0.843899, 1, 0.8046875, 0.797173, 0.323761, 1, 0.14831543, 0.25697708, 0.84375, 1, 0.8515625, 0.3126831, 0.3126831, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+widths = PackedFloat32Array(1, 1, 1, 1, 1, 1, 1, 1)
+priorities = PackedInt32Array(0, 6, 11, 0, 10, 9, 0, 0)
+inside = true
+link = true
+corner_widths = PackedFloat32Array()
+corner_colors = PackedColorArray()
+cut = true
+metadata/_custom_type_script = "uid://cs5ugpbi1kpd3"
+
+[node name="rock_b" type="Polygon2D" parent="rocks" unique_id=1301137947]
+visible = false
+color = Color(0.75686693, 0.78435284, 0.92817384, 1)
+polygon = PackedVector2Array(34, 122, 22, 124, 6, 120, 10, 114, 10, 102, 18, 100, 6, 96, 18, 92, 26, 84, 14, 86, 6, 84, 10, 78, 16, 72, 18, 64, 8, 60, 14, 56, 8, 54, 16, 50, 18, 42, 10, 40, 14, 32, 18, 36, 30, 30, 24, 30, 18, 32, 20, 26, 8, 24, 18, 20, 8, 14, 10, 4, 20, 8, 26, 2, 40, 8, 38, 16, 44, 36, 42, 16, 48, 6, 58, 10, 74, 4, 80, 4, 78, 14, 86, 28, 86, 22, 88, 18, 82, 16, 82, 10, 84, 4, 88, 10, 94, 8, 96, 14, 102, 4, 102, 10, 112, 10, 116, 6, 118, 16, 126, 20, 116, 24, 112, 22, 112, 28, 100, 32, 110, 32, 122, 26, 120, 34, 122, 40, 112, 46, 116, 54, 104, 62, 122, 56, 116, 70, 124, 80, 116, 92, 104, 94, 94, 92, 100, 98, 124, 94, 116, 104, 124, 114, 120, 126, 112, 120, 104, 124, 92, 122, 86, 126, 82, 118, 72, 124, 64, 118, 58, 124, 48, 120, 42, 126)
+
+[node name="border" type="Line2D" parent="rocks/rock_b" unique_id=1196674203]
+points = PackedVector2Array(34, 122, 22, 124, 6, 120, 10, 114, 10, 102, 18, 100, 6, 96, 18, 92, 26, 84, 14, 86, 6, 84, 10, 78, 16, 72, 18, 64, 8, 60, 14, 56, 8, 54, 16, 50, 18, 42, 10, 40, 14, 32, 18, 36, 30, 30, 24, 30, 18, 32, 20, 26, 8, 24, 18, 20, 8, 14, 10, 4, 20, 8, 26, 2, 40, 8, 38, 16, 44, 36, 42, 16, 48, 6, 58, 10, 74, 4, 80, 4, 78, 14, 86, 28, 86, 22, 88, 18, 82, 16, 82, 10, 84, 4, 88, 10, 94, 8, 96, 14, 102, 4, 102, 10, 112, 10, 116, 6, 118, 16, 126, 20, 116, 24, 112, 22, 112, 28, 100, 32, 110, 32, 122, 26, 120, 34, 122, 40, 112, 46, 116, 54, 104, 62, 122, 56, 116, 70, 124, 80, 116, 92, 104, 94, 94, 92, 100, 98, 124, 94, 116, 104, 124, 114, 120, 126, 112, 120, 104, 124, 92, 122, 86, 126, 82, 118, 72, 124, 64, 118, 58, 124, 48, 120, 42, 126)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="rock_b_chunk" type="Polygon2D" parent="rocks" unique_id=418071576]
+visible = false
+color = Color(0.75686693, 0.78435284, 0.92817384, 1)
+polygon = PackedVector2Array(36, 98, 36, 102, 42, 100, 46, 104, 56, 108, 54, 102, 60, 104, 58, 98, 66, 106, 70, 102, 72, 98, 76, 102, 72, 106, 82, 104, 78, 96, 84, 100, 84, 92, 90, 90, 100, 84, 90, 86, 98, 78, 92, 72, 92, 76, 92, 76, 86, 80, 88, 74, 84, 70, 78, 68, 78, 72, 82, 74, 82, 78, 78, 80, 78, 76, 74, 70, 72, 74, 66, 70, 70, 66, 64, 64, 60, 72, 68, 76, 62, 76, 56, 72, 58, 66, 50, 72, 54, 76, 48, 74, 46, 70, 50, 68, 52, 64, 48, 60, 44, 64, 40, 62, 38, 66, 42, 70, 38, 72, 34, 68, 36, 62, 30, 68, 32, 76, 40, 76, 42, 80, 36, 78, 30, 80, 28, 84, 28, 90, 32, 84, 40, 82, 34, 86, 32, 92, 26, 96, 30, 102, 30, 96, 32, 98, 36, 94, 40, 90, 42, 86, 44, 90, 42, 92, 44, 94, 48, 94, 46, 98, 42, 96, 40, 92)
+
+[node name="border" type="Line2D" parent="rocks/rock_b_chunk" unique_id=2121679722]
+points = PackedVector2Array(36, 98, 36, 102, 42, 100, 46, 104, 56, 108, 54, 102, 60, 104, 58, 98, 66, 106, 70, 102, 72, 98, 76, 102, 72, 106, 82, 104, 78, 96, 84, 100, 84, 92, 90, 90, 100, 84, 90, 86, 98, 78, 92, 72, 92, 76, 92, 76, 86, 80, 88, 74, 84, 70, 78, 68, 78, 72, 82, 74, 82, 78, 78, 80, 78, 76, 74, 70, 72, 74, 66, 70, 70, 66, 64, 64, 60, 72, 68, 76, 62, 76, 56, 72, 58, 66, 50, 72, 54, 76, 48, 74, 46, 70, 50, 68, 52, 64, 48, 60, 44, 64, 40, 62, 38, 66, 42, 70, 38, 72, 34, 68, 36, 62, 30, 68, 32, 76, 40, 76, 42, 80, 36, 78, 30, 80, 28, 84, 28, 90, 32, 84, 40, 82, 34, 86, 32, 92, 26, 96, 30, 102, 30, 96, 32, 98, 36, 94, 40, 90, 42, 86, 44, 90, 42, 92, 44, 94, 48, 94, 46, 98, 42, 96, 40, 92)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="BorderedPolygon2D" type="Polygon2D" parent="rocks" unique_id=1955240107]
+polygon = PackedVector2Array(75, 57, 64, 63, 73, 74, 89, 73, 82, 68, 86, 60)
+vertex_colors = PackedColorArray(0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1)
+script = ExtResource("6_0ygtt")
+colors = PackedColorArray(0.9798584, 1, 0.35546875, 1, 0.734375, 0.26391602, 0.7049713, 1, 0.45654297, 1, 0.37890625, 1, 0.26391602, 0.734375, 0.7233486, 1, 0.26391602, 0.734375, 0.7233486, 1, 0.26391602, 0.734375, 0.7233486, 1)
+widths = PackedFloat32Array()
+priorities = PackedInt32Array(0, 8, 9, 6, 0, 0)
+inside = true
+link = true
+corner_widths = PackedFloat32Array()
+corner_colors = PackedColorArray()
+cut = true
+metadata/_custom_type_script = "uid://cs5ugpbi1kpd3"
+
+[node name="building" type="Node2D" parent="." unique_id=1539673472]
+
+[node name="wall" type="Polygon2D" parent="building" unique_id=1060160307]
+visible = false
+color = Color(0.5649619, 0.56496155, 0.56496173, 1)
+polygon = PackedVector2Array(0, 128, 128, 128, 128, 96, 0, 96)
+
+[node name="Polygon2D" type="Polygon2D" parent="building/wall" unique_id=1156259706]
+color = Color(0.74978, 0.74978, 0.74977994, 1)
+polygon = PackedVector2Array(0, 96, 0, 66, 128, 66, 128, 96)
+
+[node name="border" type="Line2D" parent="building/wall/Polygon2D" unique_id=1865192417]
+points = PackedVector2Array(0, 96, 0, 66, 128, 66, 128, 96)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="Polygon2D2" type="Polygon2D" parent="building/wall" unique_id=1873676294]
+color = Color(0.9035983, 0.9035982, 0.9035983, 1)
+polygon = PackedVector2Array(0, 66, 0, 32, 128, 32, 128, 66)
+
+[node name="border" type="Line2D" parent="building/wall/Polygon2D2" unique_id=1039266944]
+points = PackedVector2Array(0, 66, 0, 32, 128, 32, 128, 66)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="Polygon2D3" type="Polygon2D" parent="building/wall" unique_id=481087470]
+polygon = PackedVector2Array(0, 32, 0, 0, 128, 0, 128, 32)
+
+[node name="border" type="Line2D" parent="building/wall/Polygon2D3" unique_id=1758121364]
+points = PackedVector2Array(0, 32, 0, 0, 128, 0, 128, 32)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="border" type="Line2D" parent="building/wall" unique_id=2048627659]
+points = PackedVector2Array(0, 128, 128, 128, 128, 96, 0, 96)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)
+
+[node name="floor" type="Polygon2D" parent="building" unique_id=89795513]
+visible = false
+polygon = PackedVector2Array(0, 24, 72, 0, 128, 0, 0, 44)
+
+[node name="floor2" type="Polygon2D" parent="building/floor" unique_id=1837688837]
+color = Color(0.851769, 0.8517689, 0.85176885, 1)
+polygon = PackedVector2Array(0, 64, 128, 22, 128, 0, 0, 44)
+
+[node name="floor3" type="Polygon2D" parent="building/floor" unique_id=347767396]
+color = Color(0.8627451, 0.8627451, 0.8627451, 1)
+polygon = PackedVector2Array(0, 90, 128, 54, 128, 80, 0, 114)
+
+[node name="floor7" type="Polygon2D" parent="building/floor" unique_id=1847189768]
+polygon = PackedVector2Array(0, 90, 128, 54, 128, 22, 0, 64)
+
+[node name="floor4" type="Polygon2D" parent="building/floor" unique_id=276024569]
+polygon = PackedVector2Array(0, 128, 30, 128, 128, 104, 128, 80, 0, 114)
+
+[node name="floor5" type="Polygon2D" parent="building/floor" unique_id=1833648313]
+color = Color(0.8627451, 0.8627451, 0.8627451, 1)
+polygon = PackedVector2Array(30, 128, 128, 104, 128, 128)
+
+[node name="floor6" type="Polygon2D" parent="building/floor" unique_id=1929048518]
+color = Color(0.8346143, 0.8346143, 0.8346143, 1)
+polygon = PackedVector2Array(0, 0, 72, 0, 0, 24)
+
+[node name="bed" type="Polygon2D" parent="building" unique_id=1999727912]
+visible = false
+color = Color(0.74138474, 0.7413847, 0.74138457, 1)
+polygon = PackedVector2Array(28, 16, 32, 104, 92, 104, 96, 16)
+
+[node name="border" type="Line2D" parent="building/bed" unique_id=176529974]
+points = PackedVector2Array(28, 16, 32, 104, 92, 104, 96, 16)
+closed = true
+width = 1.0
+default_color = Color(0, 0, 0, 1)

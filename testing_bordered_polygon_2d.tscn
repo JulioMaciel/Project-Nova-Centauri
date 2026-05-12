@@ -1,0 +1,20 @@
+[gd_scene format=3 uid="uid://8efy6vqh6qii"]
+
+[ext_resource type="Script" uid="uid://cs5ugpbi1kpd3" path="res://addons/polygon2d_bordered/bordered_polygon_2d.gd" id="1_7ylcp"]
+
+[node name="BorderedPolygon2D" type="Polygon2D" unique_id=972403550]
+polygon = PackedVector2Array(75, 57, 64, 63, 73, 74, 89, 73, 82, 68, 85, 61)
+vertex_colors = PackedColorArray(0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1)
+script = ExtResource("1_7ylcp")
+colors = PackedColorArray(0.9798584, 1, 0.35546875, 1, 0.734375, 0.26391602, 0.7049713, 1, 0.26953125, 1, 0.40078717, 1, 0.26391602, 0.734375, 0.7233486, 1, 0.26391602, 0.734375, 0.7233486, 1, 0.26391602, 0.734375, 0.7233486, 1)
+widths = PackedFloat32Array(1, 1, 0.75, 1, 1, 1)
+priorities = PackedInt32Array(0, 12, 13, 14, 0, 0)
+inside = true
+link = true
+link_pointed = true
+corner_widths = PackedFloat32Array(1, 1, 1, 1, 2.75, 1)
+corner_colors = PackedColorArray()
+pointed_widths = PackedFloat32Array(1, 1, 1, 1, 2, 1)
+pointed_colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.63386106, 0.87109375, 0.21096802, 1, 1, 1, 1, 1)
+cut = true
+metadata/_custom_type_script = "uid://cs5ugpbi1kpd3"
