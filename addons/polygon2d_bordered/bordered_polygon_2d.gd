@@ -54,23 +54,23 @@ extends Polygon2D
 # default_width. Cheap fix for visible butt-join gaps when adjacent
 # edges share the default width. Edges wider/thinner than the default still
 # show a step at the corner — accepted limitation.
-@export var link: bool = false:
+@export var corner: bool = false:
 	set(value):
-		link = value
+		corner = value
 		queue_redraw()
 
-# Sub-option of link: adds a second triangle on top of the link
+# Sub-option of corner: adds a second triangle on top of the corner
 # triangle that extends along the corner bisector, producing a pointed cap.
 # Tip sits at v + bisector * default_width.
-# Only takes effect when link is also true.
-@export var link_pointed: bool = false:
+# Only takes effect when corner is also true.
+@export var pointed: bool = false:
 	set(value):
-		link_pointed = value
+		pointed = value
 		queue_redraw()
 
 # Per-corner enable flag (corner i is at vertex i).
 # - missing index → use default_width (corner enabled, fallback tip distance)
-# - corner_widths[i] == 0 → corner is disabled (skip link + pointed triangles)
+# - corner_widths[i] == 0 → corner is disabled (skip corner + pointed triangles)
 # - corner_widths[i] > 0  → corner enabled; the value is the default tip
 #   distance for the pointed cap (overridden by pointed_widths if set).
 @export var corner_widths: PackedFloat32Array = PackedFloat32Array():
@@ -85,7 +85,7 @@ extends Polygon2D
 
 # Per-pointed-cap override for the tip distance.
 # - missing index → fall back to corner_widths[i] (then default_width)
-# - 0             → pointed cap disabled at this corner (link still draws)
+# - 0             → pointed cap disabled at this corner (corner still draws)
 # - > 0           → explicit tip distance
 @export var pointed_widths: PackedFloat32Array = PackedFloat32Array():
 	set(value):
@@ -99,7 +99,7 @@ extends Polygon2D
 		pointed_colors = value
 		queue_redraw()
 
-# When true, clips every border piece (edge quads + link triangles) against
+# When true, clips every border piece (edge quads + corner triangles) against
 # the polygon's own shape so the border never extends past where it should:
 # - inside = false → clips OFF anything inside the polygon
 # - inside = true  → keeps ONLY what is inside the polygon
@@ -116,7 +116,20 @@ extends Polygon2D
 		border_debug = value
 		queue_redraw()
 
+
+# Snapshots used to preserve vertex_colors across polygon edits — Godot's
+# polygon editor mutates `polygon` directly when adding / removing vertices,
+# which leaves the user's per-vertex colors out of sync (often visually wiped).
+# Each frame we diff polygon against the last snapshot; on a size change we
+# reconstruct vertex_colors by inserting an interpolated entry at the new
+# vertex, or removing the entry at the deleted vertex.
+var _polygon_snapshot: PackedVector2Array = PackedVector2Array()
+var _vertex_colors_snapshot: PackedColorArray = PackedColorArray()
+var _snapshots_initialized: bool = false
+
 func _draw() -> void:
+	if Engine.is_editor_hint():
+		_preserve_vertex_colors_on_polygon_change()
 	var pts := polygon
 	var n := pts.size()
 	if n < 2:
@@ -131,7 +144,7 @@ func _draw() -> void:
 		outward_sign = -outward_sign
 	if border_debug:
 		print("[BorderedPolygon2D] _draw n=", n, " signed_area=", sa,
-			" outward_sign=", outward_sign, " inside=", inside, " link=", link,
+			" outward_sign=", outward_sign, " inside=", inside, " corner=", corner,
 			" cut=", cut, " default_width=", default_width)
 
 	var edge_order: Array[int] = _edge_draw_order(n)
@@ -157,7 +170,7 @@ func _draw() -> void:
 		])
 		_draw_piece(quad, color, pts)
 
-	if link and n >= 3 and default_width > 0.0:
+	if corner and n >= 3 and default_width > 0.0:
 		for i in n:
 			var prev_v := pts[(i - 1 + n) % n]
 			var v := pts[i]
@@ -181,10 +194,10 @@ func _draw() -> void:
 
 			# corner_widths[i] is the per-corner enable flag + pointed-cap tip
 			# distance — not a corner-triangle size. 0 disables the corner.
-			var corner_emphasis := default_width
+			var corner_size := default_width
 			if i < corner_widths.size():
-				corner_emphasis = corner_widths[i]
-			if corner_emphasis <= 0.0:
+				corner_size = corner_widths[i]
+			if corner_size <= 0.0:
 				if border_debug:
 					print("[BorderedPolygon2D] corner ", i, ": disabled (corner_widths=0), skip")
 				continue
@@ -247,7 +260,7 @@ func _draw() -> void:
 				_draw_piece(completion_tri, winner_color, pts)
 				continue
 			if border_debug:
-				print("[BorderedPolygon2D] corner ", i, " is_concave=false (link triangle)",
+				print("[BorderedPolygon2D] corner ", i, " is_concave=false (corner triangle)",
 					" v=", v, " p_prev=", p_prev, " p_next=", p_next)
 
 			var corner_c := default_color
@@ -256,11 +269,11 @@ func _draw() -> void:
 			var tri := PackedVector2Array([v, p_prev, p_next])
 			_draw_piece(tri, corner_c, pts)
 
-			if link_pointed:
+			if pointed:
 				var bisector := offset_prev + offset_next
 				if bisector.length() < 0.0001:
 					continue
-				var pointed_h := corner_emphasis
+				var pointed_h := corner_size
 				if i < pointed_widths.size():
 					pointed_h = pointed_widths[i]
 				if pointed_h <= 0.0:
@@ -357,6 +370,256 @@ func _is_drawable(poly: PackedVector2Array) -> bool:
 	var reversed := PackedVector2Array(poly)
 	reversed.reverse()
 	return not Geometry2D.triangulate_polygon(reversed).is_empty()
+
+
+func _preserve_vertex_colors_on_polygon_change() -> void:
+	if not _snapshots_initialized:
+		_polygon_snapshot = PackedVector2Array(polygon)
+		_vertex_colors_snapshot = PackedColorArray(vertex_colors)
+		_snapshots_initialized = true
+		return
+
+	var current_polygon: PackedVector2Array = polygon
+	if current_polygon == _polygon_snapshot:
+		# Polygon unchanged; refresh the colors snapshot so manual edits
+		# via the inspector stick.
+		if vertex_colors != _vertex_colors_snapshot:
+			_vertex_colors_snapshot = PackedColorArray(vertex_colors)
+		return
+
+	var size_diff: int = current_polygon.size() - _polygon_snapshot.size()
+	if size_diff != 0 and not _vertex_colors_snapshot.is_empty():
+		var rebuilt: PackedColorArray = _rebuild_vertex_colors(
+			current_polygon, _polygon_snapshot, _vertex_colors_snapshot)
+		if rebuilt != vertex_colors:
+			vertex_colors = rebuilt
+
+	if size_diff != 0:
+		_preserve_border_arrays(_polygon_snapshot, current_polygon)
+
+	_polygon_snapshot = PackedVector2Array(current_polygon)
+	_vertex_colors_snapshot = PackedColorArray(vertex_colors)
+
+
+func _rebuild_vertex_colors(new_poly: PackedVector2Array, old_poly: PackedVector2Array, old_colors: PackedColorArray) -> PackedColorArray:
+	var new_size: int = new_poly.size()
+	var size_diff: int = new_size - old_poly.size()
+	var result := PackedColorArray()
+	if new_size == 0:
+		return result
+	result.resize(new_size)
+	if size_diff == 0:
+		for i in new_size:
+			result[i] = old_colors[i] if i < old_colors.size() else color
+		return result
+	if size_diff > 0:
+		var insert_idx: int = _first_diff_index(old_poly, new_poly)
+		for i in new_size:
+			if i < insert_idx:
+				result[i] = old_colors[i] if i < old_colors.size() else color
+			elif i < insert_idx + size_diff:
+				var prev_c: Color = color
+				var next_c: Color = color
+				if insert_idx > 0 and insert_idx - 1 < old_colors.size():
+					prev_c = old_colors[insert_idx - 1]
+				elif old_colors.size() > 0:
+					prev_c = old_colors[old_colors.size() - 1]
+				if insert_idx < old_colors.size():
+					next_c = old_colors[insert_idx]
+				elif old_colors.size() > 0:
+					next_c = old_colors[0]
+				result[i] = (prev_c + next_c) * 0.5
+			else:
+				var src: int = i - size_diff
+				result[i] = old_colors[src] if src < old_colors.size() else color
+	else:
+		var remove_idx: int = _first_diff_index(old_poly, new_poly)
+		var removed: int = -size_diff
+		var src: int = 0
+		for i in new_size:
+			if src == remove_idx:
+				src += removed
+			result[i] = old_colors[src] if src < old_colors.size() else color
+			src += 1
+	return result
+
+
+static func _first_diff_index(a: PackedVector2Array, b: PackedVector2Array) -> int:
+	var min_size: int = min(a.size(), b.size())
+	for i in min_size:
+		if not a[i].is_equal_approx(b[i]):
+			return i
+	return min_size
+
+
+func _preserve_border_arrays(old_poly: PackedVector2Array, new_poly: PackedVector2Array) -> void:
+	var old_n: int = old_poly.size()
+	var new_n: int = new_poly.size()
+	if old_n == 0 or new_n == 0 or abs(new_n - old_n) != 1:
+		return
+	var idx: int = _first_diff_index(old_poly, new_poly)
+	if new_n > old_n:
+		# Edge arrays: both halves of the split edge inherit its settings.
+		if widths.size() > 0:
+			widths = _edge_f32_ins(widths, idx, old_n, default_width)
+		if colors.size() > 0:
+			colors = _edge_col_ins(colors, idx, old_n, default_color)
+		if priorities.size() > 0:
+			priorities = _edge_i32_ins(priorities, idx, old_n, 0)
+		# Vertex arrays: new vertex gets a disabled entry (it sits on a straight edge).
+		if corner_widths.size() > 0:
+			corner_widths = _vtx_f32_ins(corner_widths, idx, new_n, 0.0, default_width)
+		if corner_colors.size() > 0:
+			corner_colors = _vtx_col_ins(corner_colors, idx, old_n, new_n, default_color)
+		if pointed_widths.size() > 0:
+			pointed_widths = _vtx_f32_ins(pointed_widths, idx, new_n, 0.0, default_width)
+		if pointed_colors.size() > 0:
+			pointed_colors = _vtx_col_ins(pointed_colors, idx, old_n, new_n, default_color)
+	else:
+		# Vertex removed: drop the entry at idx from all arrays.
+		if widths.size() > 0:
+			widths = _arr_f32_rem(widths, idx, new_n, default_width)
+		if colors.size() > 0:
+			colors = _arr_col_rem(colors, idx, new_n, default_color)
+		if priorities.size() > 0:
+			priorities = _arr_i32_rem(priorities, idx, new_n, 0)
+		if corner_widths.size() > 0:
+			corner_widths = _arr_f32_rem(corner_widths, idx, new_n, default_width)
+		if corner_colors.size() > 0:
+			corner_colors = _arr_col_rem(corner_colors, idx, new_n, default_color)
+		if pointed_widths.size() > 0:
+			pointed_widths = _arr_f32_rem(pointed_widths, idx, new_n, default_width)
+		if pointed_colors.size() > 0:
+			pointed_colors = _arr_col_rem(pointed_colors, idx, new_n, default_color)
+
+
+# Edge insert: both result[split] and result[ins] duplicate the split edge's value.
+func _edge_f32_ins(old: PackedFloat32Array, ins: int, old_n: int, dv: float) -> PackedFloat32Array:
+	var r := PackedFloat32Array()
+	r.resize(old_n + 1)
+	var sp: int = (ins - 1 + old_n) % old_n
+	var sv: float = old[sp] if sp < old.size() else dv
+	if ins == 0:
+		r[0] = sv
+		for i in range(1, old_n):
+			r[i] = old[i - 1] if (i - 1) < old.size() else dv
+		r[old_n] = sv
+	else:
+		for i in sp:
+			r[i] = old[i] if i < old.size() else dv
+		r[sp] = sv
+		r[ins] = sv
+		for i in range(ins + 1, old_n + 1):
+			r[i] = old[i - 1] if (i - 1) < old.size() else dv
+	return r
+
+
+func _edge_col_ins(old: PackedColorArray, ins: int, old_n: int, dv: Color) -> PackedColorArray:
+	var r := PackedColorArray()
+	r.resize(old_n + 1)
+	var sp: int = (ins - 1 + old_n) % old_n
+	var sv: Color = old[sp] if sp < old.size() else dv
+	if ins == 0:
+		r[0] = sv
+		for i in range(1, old_n):
+			r[i] = old[i - 1] if (i - 1) < old.size() else dv
+		r[old_n] = sv
+	else:
+		for i in sp:
+			r[i] = old[i] if i < old.size() else dv
+		r[sp] = sv
+		r[ins] = sv
+		for i in range(ins + 1, old_n + 1):
+			r[i] = old[i - 1] if (i - 1) < old.size() else dv
+	return r
+
+
+func _edge_i32_ins(old: PackedInt32Array, ins: int, old_n: int, dv: int) -> PackedInt32Array:
+	var r := PackedInt32Array()
+	r.resize(old_n + 1)
+	var sp: int = (ins - 1 + old_n) % old_n
+	var sv: int = old[sp] if sp < old.size() else dv
+	if ins == 0:
+		r[0] = sv
+		for i in range(1, old_n):
+			r[i] = old[i - 1] if (i - 1) < old.size() else dv
+		r[old_n] = sv
+	else:
+		for i in sp:
+			r[i] = old[i] if i < old.size() else dv
+		r[sp] = sv
+		r[ins] = sv
+		for i in range(ins + 1, old_n + 1):
+			r[i] = old[i - 1] if (i - 1) < old.size() else dv
+	return r
+
+
+# Vertex insert: put inserted_val at ins; existing entries shift around it.
+func _vtx_f32_ins(old: PackedFloat32Array, ins: int, new_n: int, inserted_val: float, dv: float) -> PackedFloat32Array:
+	var r := PackedFloat32Array()
+	r.resize(new_n)
+	for i in new_n:
+		if i < ins:
+			r[i] = old[i] if i < old.size() else dv
+		elif i == ins:
+			r[i] = inserted_val
+		else:
+			r[i] = old[i - 1] if (i - 1) < old.size() else dv
+	return r
+
+
+func _vtx_col_ins(old: PackedColorArray, ins: int, old_n: int, new_n: int, dv: Color) -> PackedColorArray:
+	var r := PackedColorArray()
+	r.resize(new_n)
+	var pi: int = (ins - 1 + old_n) % old_n
+	var ni: int = ins % old_n
+	var prev_c: Color = old[pi] if pi < old.size() else dv
+	var next_c: Color = old[ni] if ni < old.size() else dv
+	for i in new_n:
+		if i < ins:
+			r[i] = old[i] if i < old.size() else dv
+		elif i == ins:
+			r[i] = (prev_c + next_c) * 0.5
+		else:
+			r[i] = old[i - 1] if (i - 1) < old.size() else dv
+	return r
+
+
+# Removal: drop entry at idx and shift everything after it down.
+func _arr_f32_rem(old: PackedFloat32Array, idx: int, new_n: int, dv: float) -> PackedFloat32Array:
+	var r := PackedFloat32Array()
+	r.resize(new_n)
+	var src := 0
+	for i in new_n:
+		if src == idx:
+			src += 1
+		r[i] = old[src] if src < old.size() else dv
+		src += 1
+	return r
+
+
+func _arr_col_rem(old: PackedColorArray, idx: int, new_n: int, dv: Color) -> PackedColorArray:
+	var r := PackedColorArray()
+	r.resize(new_n)
+	var src := 0
+	for i in new_n:
+		if src == idx:
+			src += 1
+		r[i] = old[src] if src < old.size() else dv
+		src += 1
+	return r
+
+
+func _arr_i32_rem(old: PackedInt32Array, idx: int, new_n: int, dv: int) -> PackedInt32Array:
+	var r := PackedInt32Array()
+	r.resize(new_n)
+	var src := 0
+	for i in new_n:
+		if src == idx:
+			src += 1
+		r[i] = old[src] if src < old.size() else dv
+		src += 1
+	return r
 
 
 func _signed_area(pts: PackedVector2Array) -> float:

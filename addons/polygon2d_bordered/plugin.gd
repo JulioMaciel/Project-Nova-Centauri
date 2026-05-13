@@ -2,17 +2,17 @@
 extends EditorPlugin
 
 const NodeScript := preload("res://addons/polygon2d_bordered/bordered_polygon_2d.gd")
-const EdgeToolScript := preload("res://addons/polygon2d_bordered/border_edge_tool.gd")
+const BorderToolScript := preload("res://addons/polygon2d_bordered/border_tool.gd")
 const InspectorPluginScript := preload("res://addons/polygon2d_bordered/bordered_polygon_inspector_plugin.gd")
 
-var _edge_tool: RefCounted
+var _border_tool: RefCounted
 var _inspector_plugin: EditorInspectorPlugin
 
 
 func _enter_tree() -> void:
 	add_custom_type("BorderedPolygon2D", "Polygon2D", NodeScript, null)
-	_edge_tool = EdgeToolScript.new()
-	_edge_tool.undo_redo = get_undo_redo()
+	_border_tool = BorderToolScript.new()
+	_border_tool.undo_redo = get_undo_redo()
 	_inspector_plugin = InspectorPluginScript.new()
 	_inspector_plugin.undo_redo = get_undo_redo()
 	add_inspector_plugin(_inspector_plugin)
@@ -20,9 +20,9 @@ func _enter_tree() -> void:
 
 func _exit_tree() -> void:
 	remove_custom_type("BorderedPolygon2D")
-	if _edge_tool:
-		_edge_tool.cleanup()
-		_edge_tool = null
+	if _border_tool:
+		_border_tool.cleanup()
+		_border_tool = null
 	if _inspector_plugin:
 		remove_inspector_plugin(_inspector_plugin)
 		_inspector_plugin = null
@@ -33,6 +33,6 @@ func _handles(object: Object) -> bool:
 
 
 func _forward_canvas_gui_input(event: InputEvent) -> bool:
-	if _edge_tool == null:
+	if _border_tool == null:
 		return false
-	return _edge_tool.handle_input(event)
+	return _border_tool.handle_input(event)

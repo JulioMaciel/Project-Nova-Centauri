@@ -127,7 +127,7 @@ func _hit_test_edge(node: Polygon2D, screen_pos: Vector2, include_zero_width: bo
 
 
 func _hit_test_corner(node: Polygon2D, screen_pos: Vector2, include_zero_width: bool = false) -> int:
-	if node.get("link") != true:
+	if node.get("corner") != true:
 		return -1
 	var pts: PackedVector2Array = node.polygon
 	var n: int = pts.size()
@@ -178,14 +178,14 @@ func _hit_test_corner(node: Polygon2D, screen_pos: Vector2, include_zero_width: 
 		if turn * outward_sign >= 0.0:
 			continue
 
-		var corner_emphasis: float = default_width
+		var corner_size: float = default_width
 		if i < corner_widths.size():
-			corner_emphasis = corner_widths[i]
-		if corner_emphasis <= 0.0:
+			corner_size = corner_widths[i]
+		if corner_size <= 0.0:
 			if not include_zero_width:
 				continue
-			corner_emphasis = default_width
-			if corner_emphasis <= 0.0:
+			corner_size = default_width
+			if corner_size <= 0.0:
 				continue
 
 		# Pull each side from its own adjacent edge (matching _draw geometry).
@@ -208,16 +208,16 @@ func _hit_test_corner(node: Polygon2D, screen_pos: Vector2, include_zero_width: 
 		var p_prev: Vector2 = v + offset_prev * prev_side_w
 		var p_next: Vector2 = v + offset_next * next_side_w
 
-		var link_tri: PackedVector2Array = PackedVector2Array([v, p_prev, p_next])
-		if Geometry2D.is_point_in_polygon(local_pos, link_tri):
+		var corner_tri: PackedVector2Array = PackedVector2Array([v, p_prev, p_next])
+		if Geometry2D.is_point_in_polygon(local_pos, corner_tri):
 			return i
 	return -1
 
 
 func _hit_test_pointed(node: Polygon2D, screen_pos: Vector2, include_zero_width: bool = false) -> int:
-	if node.get("link") != true:
+	if node.get("corner") != true:
 		return -1
-	if node.get("link_pointed") != true:
+	if node.get("pointed") != true:
 		return -1
 	var pts: PackedVector2Array = node.polygon
 	var n: int = pts.size()
@@ -271,21 +271,21 @@ func _hit_test_pointed(node: Polygon2D, screen_pos: Vector2, include_zero_width:
 			continue
 
 		# Corner must be enabled for the pointed cap to exist.
-		var corner_emphasis: float = default_width
+		var corner_size: float = default_width
 		if i < corner_widths.size():
-			corner_emphasis = corner_widths[i]
-		if corner_emphasis <= 0.0:
+			corner_size = corner_widths[i]
+		if corner_size <= 0.0:
 			continue
 
 		# Pointed-cap tip distance: pointed_widths[i] overrides, else falls
-		# back to corner_emphasis.
-		var pointed_h: float = corner_emphasis
+		# back to corner_size.
+		var pointed_h: float = corner_size
 		if i < pointed_widths.size():
 			pointed_h = pointed_widths[i]
 		if pointed_h <= 0.0:
 			if not include_zero_width:
 				continue
-			pointed_h = corner_emphasis
+			pointed_h = corner_size
 			if pointed_h <= 0.0:
 				continue
 
