@@ -5,7 +5,6 @@
 [ext_resource type="Texture2D" uid="uid://b1lg2723lggnb" path="res://art_deprecated/ref_south.png" id="4_82po7"]
 [ext_resource type="PackedScene" uid="uid://bknj0kr5fjvqo" path="res://art/soil_rich.tscn" id="4_wbv52"]
 [ext_resource type="Texture2D" uid="uid://bto4jkq0sod8d" path="res://art/clipboard/clipboard_20260510_180219.png" id="5_wbv52"]
-[ext_resource type="Script" uid="uid://cs5ugpbi1kpd3" path="res://addons/polygon2d_bordered/bordered_polygon_2d.gd" id="6_0ygtt"]
 
 [node name="art" type="Node2D" unique_id=892375767]
 
@@ -472,46 +471,21 @@ default_color = Color(0, 0, 0, 1)
 [node name="rock_a" type="Node2D" parent="rocks" unique_id=859674258]
 
 [node name="deposit" type="Polygon2D" parent="rocks/rock_a" unique_id=1136866635]
-visible = false
 position = Vector2(-1, 0)
 color = Color(0.13725491, 0.12941177, 0.16862746, 1)
-polygon = PackedVector2Array(16, 114, 10, 110, 6, 102, 6, 90, 8, 86, 14, 82, 18, 78, 14, 74, 14, 52, 18, 46, 26, 44, 30, 40, 46, 38, 50, 36, 50, 28, 66, 5, 86, 5, 98, 17, 100, 44, 112, 44, 122, 58, 122, 72, 126, 76, 126, 98, 120, 102, 120, 108, 124, 110, 124, 116, 112, 124, 100, 124, 84, 114, 82, 110, 80, 110, 70, 124, 64, 124, 60, 120, 46, 120, 40, 108, 35.731796, 112.26822, 30, 112, 26, 114)
+polygon = PackedVector2Array(16, 114, 10, 110, 6, 102, 6, 90, 8, 86, 14, 82, 18, 78, 14, 74, 14, 52, 18, 46, 26, 44, 30, 40, 46, 38, 50, 36, 50, 28, 66, 5, 86, 5, 98, 17, 100, 44, 112, 44, 122, 58, 122.000015, 61.829052, 122, 72, 126, 76, 126, 98, 120, 102, 120, 108, 124, 110, 124, 116, 112, 124, 100, 124, 84, 114, 82, 110, 80, 110, 76, 114, 70, 124, 64, 124, 60, 120, 46, 120, 40, 108, 35.731796, 112.26822, 30, 112, 26, 114)
 vertex_colors = PackedColorArray(0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1, 0.13725491, 0.12941177, 0.16862746, 1)
 
-[node name="Polygon2D" type="Polygon2D" parent="rocks/rock_a/deposit" unique_id=2009327841]
-color = Color(0.32941177, 0.3137255, 0.34509805, 1)
-polygon = PackedVector2Array(96, 17, 76, 40, 76, 64, 98, 44)
-
-[node name="Polygon2D2" type="Polygon2D" parent="rocks/rock_a/deposit" unique_id=690333148]
-color = Color(0.80784315, 0.8, 0.7607843, 1)
-polygon = PackedVector2Array(96, 17, 85, 6, 67, 6, 52, 28, 76, 40)
-
-[node name="Polygon2D4" type="Polygon2D" parent="rocks/rock_a/deposit" unique_id=2079488402]
-color = Color(0.72156864, 0.70980394, 0.6313726, 1)
-polygon = PackedVector2Array(94, 17, 85, 6, 67, 6, 54, 28, 76, 38)
-
-[node name="Polygon2D3" type="Polygon2D" parent="rocks/rock_a/deposit" unique_id=1279384888]
-color = Color(0.6431373, 0.63529414, 0.59607846, 1)
-polygon = PackedVector2Array(52, 28, 76, 40, 76, 64, 51, 58)
+[node name="Polygon2D" type="Polygon2D" parent="rocks/rock_a/deposit" unique_id=404799206]
+color = Color(0.8819366, 0.8819366, 0.88193655, 1)
+polygon = PackedVector2Array(66.59, 6, 85.41, 6, 97, 17.59, 99.41, 53, 74, 65, 52, 53, 51.59, 27.59)
+vertex_colors = PackedColorArray(0.8819366, 0.8819366, 0.88193655, 1, 0.8819366, 0.8819366, 0.88193655, 1, 0.8819366, 0.8819366, 0.88193655, 1, 0.8819366, 0.8819366, 0.88193655, 1, 0.8819366, 0.8819366, 0.88193655, 1, 0.8819366, 0.8819366, 0.88193655, 1, 0.8819366, 0.8819366, 0.88193655, 1)
 
 [node name="clipboard_20260510_180219" type="Sprite2D" parent="rocks/rock_a" unique_id=427483796]
+visible = false
 position = Vector2(64, 64)
 scale = Vector2(0.35068494, 0.34688345)
 texture = ExtResource("5_wbv52")
-
-[node name="BorderedPolygon2D" type="Polygon2D" parent="rocks/rock_a" unique_id=1965767743]
-polygon = PackedVector2Array(130, 16, 118, 32, 108, 39, 112, 65, 107, 79, 123, 74, 132, 65, 132, 19)
-vertex_colors = PackedColorArray(0.39215687, 0.39607844, 0.38431373, 1, 0.45882353, 0.44705883, 0.45490196, 1, 0.5254902, 0.5254902, 0.50980395, 1, 0.3764706, 0.3647059, 0.3882353, 1, 0.2915955, 0.27850342, 0.3046875, 1, 0.31050363, 0.29611444, 0.32489276, 1, 0.32941177, 0.3137255, 0.34509805, 1, 0.36078432, 0.35490197, 0.3647059, 1)
-script = ExtResource("6_0ygtt")
-colors = PackedColorArray(1, 1, 1, 1, 0.890625, 0.4487915, 0.5937681, 1, 0.52928334, 0.38627625, 0.843899, 1, 0.8046875, 0.797173, 0.323761, 1, 0.14831543, 0.25697708, 0.84375, 1, 0.8515625, 0.3126831, 0.3126831, 1, 1, 1, 1, 1, 1, 1, 1, 1)
-widths = PackedFloat32Array(1, 1, 1, 1, 1, 1, 1, 1)
-priorities = PackedInt32Array(0, 6, 11, 0, 10, 9, 0, 0)
-inside = true
-link = true
-corner_widths = PackedFloat32Array()
-corner_colors = PackedColorArray()
-cut = true
-metadata/_custom_type_script = "uid://cs5ugpbi1kpd3"
 
 [node name="rock_b" type="Polygon2D" parent="rocks" unique_id=1301137947]
 visible = false
@@ -534,20 +508,6 @@ points = PackedVector2Array(36, 98, 36, 102, 42, 100, 46, 104, 56, 108, 54, 102,
 closed = true
 width = 1.0
 default_color = Color(0, 0, 0, 1)
-
-[node name="BorderedPolygon2D" type="Polygon2D" parent="rocks" unique_id=1955240107]
-polygon = PackedVector2Array(75, 57, 64, 63, 73, 74, 89, 73, 82, 68, 86, 60)
-vertex_colors = PackedColorArray(0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1, 0.58984375, 0.15437317, 0.15437317, 1)
-script = ExtResource("6_0ygtt")
-colors = PackedColorArray(0.9798584, 1, 0.35546875, 1, 0.734375, 0.26391602, 0.7049713, 1, 0.45654297, 1, 0.37890625, 1, 0.26391602, 0.734375, 0.7233486, 1, 0.26391602, 0.734375, 0.7233486, 1, 0.26391602, 0.734375, 0.7233486, 1)
-widths = PackedFloat32Array()
-priorities = PackedInt32Array(0, 8, 9, 6, 0, 0)
-inside = true
-link = true
-corner_widths = PackedFloat32Array()
-corner_colors = PackedColorArray()
-cut = true
-metadata/_custom_type_script = "uid://cs5ugpbi1kpd3"
 
 [node name="building" type="Node2D" parent="." unique_id=1539673472]
 

@@ -41,13 +41,6 @@ func _parse_begin(object: Object) -> void:
 	rotate_btn.pressed.connect(_on_rotate_horizontal_pressed.bind(fallback))
 	add_custom_control(rotate_btn)
 
-	var border_btn := Button.new()
-	border_btn.text = "Add Border"
-	if theme and theme.has_icon("Line2D", "EditorIcons"):
-		border_btn.icon = theme.get_icon("Line2D", "EditorIcons")
-	border_btn.pressed.connect(_on_add_border_pressed.bind(fallback))
-	add_custom_control(border_btn)
-
 	var seamless_btn := Button.new()
 	seamless_btn.text = "Test Seamless"
 	if theme and theme.has_icon("PackedScene", "EditorIcons"):
@@ -230,41 +223,6 @@ func _on_rotate_horizontal_pressed(fallback: Polygon2D) -> void:
 			new_pts[i] = Vector2(2.0 * center_x - p.x, p.y)
 		undo_redo.add_do_property(poly, "polygon", new_pts)
 		undo_redo.add_undo_property(poly, "polygon", old_pts)
-	undo_redo.commit_action()
-
-
-func _on_add_border_pressed(fallback: Polygon2D) -> void:
-	var polys := _selected_polygons(fallback)
-	if polys.is_empty():
-		return
-	undo_redo.create_action("Add Polygon Border")
-	for poly in polys:
-		if poly.polygon.size() < 2:
-			push_warning("Add Border: '%s' needs at least 2 points; skipped." % poly.name)
-			continue
-		var owner_node: Node = poly.owner if poly.owner else poly
-		var existing: Array[Line2D] = []
-		for child in poly.get_children():
-			if child is Line2D and child.name == "border":
-				existing.append(child)
-
-		var line := Line2D.new()
-		line.name = "border"
-		line.points = poly.polygon
-		line.closed = true
-		line.width = 1.0
-		line.default_color = Color.BLACK
-
-		for old_line in existing:
-			var old_owner: Node = old_line.owner
-			undo_redo.add_do_method(poly, "remove_child", old_line)
-			undo_redo.add_undo_method(poly, "add_child", old_line)
-			undo_redo.add_undo_method(old_line, "set_owner", old_owner)
-			undo_redo.add_undo_reference(old_line)
-		undo_redo.add_do_method(poly, "add_child", line)
-		undo_redo.add_do_method(line, "set_owner", owner_node)
-		undo_redo.add_do_reference(line)
-		undo_redo.add_undo_method(poly, "remove_child", line)
 	undo_redo.commit_action()
 
 

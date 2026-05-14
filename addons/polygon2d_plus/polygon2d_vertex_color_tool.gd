@@ -4,11 +4,12 @@ extends RefCounted
 const HIT_RADIUS_SCREEN_PX := 10.0
 
 var undo_redo: EditorUndoRedoManager
+var selection: RefCounted
 
 var _panel: PanelContainer
 var _picker: ColorPicker
 var _active_poly: Polygon2D
-var _active_index: int = -1
+var _active_indices: Array = []
 var _snapshot: PackedColorArray
 
 
@@ -45,7 +46,7 @@ func cleanup() -> void:
 	_panel = null
 	_picker = null
 	_active_poly = null
-	_active_index = -1
+	_active_indices = []
 
 
 func _is_picking() -> bool:
@@ -56,25 +57,27 @@ func _try_average_at(canvas_pos: Vector2) -> bool:
 	var poly := _selected_polygon()
 	if poly == null or poly.polygon.is_empty():
 		return false
-	var idx := _hit_test_vertex(poly, canvas_pos)
-	if idx < 0:
+	var indices: Array = _resolve_target_indices(poly, canvas_pos)
+	if indices.is_empty():
 		return false
-	_apply_neighbor_average(poly, idx)
+	_apply_neighbor_average(poly, indices)
 	return true
 
 
-func _apply_neighbor_average(poly: Polygon2D, idx: int) -> void:
+func _apply_neighbor_average(poly: Polygon2D, indices: Array) -> void:
 	var n := poly.polygon.size()
 	if n < 3:
 		return
 	var old_colors: PackedColorArray = poly.vertex_colors
 	var working := _materialize_vertex_colors(poly, old_colors, n)
-	var prev_c: Color = working[(idx - 1 + n) % n]
-	var next_c: Color = working[(idx + 1) % n]
-	var avg: Color = (prev_c + next_c) * 0.5
-
 	var new_colors := PackedColorArray(working)
-	new_colors[idx] = avg
+	for raw in indices:
+		var idx: int = int(raw)
+		if idx < 0 or idx >= n:
+			continue
+		var prev_c: Color = working[(idx - 1 + n) % n]
+		var next_c: Color = working[(idx + 1) % n]
+		new_colors[idx] = (prev_c + next_c) * 0.5
 
 	if undo_redo == null:
 		poly.vertex_colors = new_colors
@@ -83,6 +86,15 @@ func _apply_neighbor_average(poly: Polygon2D, idx: int) -> void:
 	undo_redo.add_do_property(poly, "vertex_colors", new_colors)
 	undo_redo.add_undo_property(poly, "vertex_colors", PackedColorArray(old_colors))
 	undo_redo.commit_action()
+
+
+func _resolve_target_indices(poly: Polygon2D, canvas_pos: Vector2) -> Array:
+	if selection != null and selection.poly == poly and not selection.is_empty():
+		return selection.sorted_indices()
+	var idx := _hit_test_vertex(poly, canvas_pos)
+	if idx < 0:
+		return []
+	return [idx]
 
 
 static func _materialize_vertex_colors(poly: Polygon2D, source: PackedColorArray, n: int) -> PackedColorArray:
@@ -100,10 +112,10 @@ func _try_begin_pick_at(canvas_pos: Vector2) -> bool:
 	var poly := _selected_polygon()
 	if poly == null or poly.polygon.is_empty():
 		return false
-	var idx := _hit_test_vertex(poly, canvas_pos)
-	if idx < 0:
+	var indices: Array = _resolve_target_indices(poly, canvas_pos)
+	if indices.is_empty():
 		return false
-	_begin_pick(poly, idx)
+	_begin_pick(poly, indices)
 	return true
 
 
@@ -131,9 +143,9 @@ func _hit_test_vertex(poly: Polygon2D, screen_pos: Vector2) -> int:
 	return best
 
 
-func _begin_pick(poly: Polygon2D, idx: int) -> void:
+func _begin_pick(poly: Polygon2D, indices: Array) -> void:
 	_active_poly = poly
-	_active_index = idx
+	_active_indices = indices.duplicate()
 	_snapshot = PackedColorArray(poly.vertex_colors)
 
 	var working: PackedColorArray = poly.vertex_colors
@@ -145,7 +157,9 @@ func _begin_pick(poly: Polygon2D, idx: int) -> void:
 		poly.vertex_colors = working
 
 	_ensure_panel()
-	_picker.color = poly.vertex_colors[idx]
+	var first_idx: int = int(_active_indices[0])
+	if first_idx >= 0 and first_idx < poly.vertex_colors.size():
+		_picker.color = poly.vertex_colors[first_idx]
 	_position_panel_at_mouse()
 	_panel.visible = true
 
@@ -173,12 +187,13 @@ func _position_panel_at_mouse() -> void:
 
 
 func _on_color_changed(c: Color) -> void:
-	if _active_poly == null or _active_index < 0:
+	if _active_poly == null or _active_indices.is_empty():
 		return
 	var arr: PackedColorArray = _active_poly.vertex_colors
-	if _active_index >= arr.size():
-		return
-	arr[_active_index] = c
+	for raw in _active_indices:
+		var idx: int = int(raw)
+		if idx >= 0 and idx < arr.size():
+			arr[idx] = c
 	_active_poly.vertex_colors = arr
 
 
@@ -189,7 +204,7 @@ func _finish_pick() -> void:
 	var final_arr := PackedColorArray(poly.vertex_colors)
 	var snapshot := _snapshot
 	_active_poly = null
-	_active_index = -1
+	_active_indices = []
 	_snapshot = PackedColorArray()
 	if _panel and is_instance_valid(_panel):
 		_panel.visible = false
