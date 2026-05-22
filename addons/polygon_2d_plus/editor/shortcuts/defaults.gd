@@ -1,0 +1,50 @@
+@tool
+extends RefCounted
+
+# Default keyboard shortcuts for the PolyPlus editor. Each entry:
+#   action_id (StringName): unique key referenced from canvas dispatch and the registry JSON
+#   label: human-readable name shown in the Shortcuts settings panel
+#   category: grouping in the settings panel
+#   key: Godot KEY_* constant (KEY_NONE = unbound)
+#   mods: array of "ctrl" / "alt" / "shift" — empty for plain key
+
+const DEFAULTS: Dictionary = {
+	# Modes
+	"mode_vertex":        {"label": "Vertex Mode",          "category": "Modes",     "key": KEY_1,        "mods": []},
+	"mode_edge":          {"label": "Edge Mode",            "category": "Modes",     "key": KEY_2,        "mods": []},
+	"mode_face":          {"label": "Face Mode",            "category": "Modes",     "key": KEY_3,        "mods": []},
+	"toggle_inner_edges": {"label": "Toggle Inner Edges",   "category": "Modes",     "key": KEY_2,        "mods": ["alt"]},
+
+	# Selection
+	"select_all":           {"label": "Select All",            "category": "Selection", "key": KEY_A,        "mods": ["ctrl"]},
+	"invert_selection":     {"label": "Invert Selection",      "category": "Selection", "key": KEY_I,        "mods": ["ctrl"]},
+	"delete_selected":      {"label": "Delete Selected",       "category": "Selection", "key": KEY_DELETE,   "mods": []},
+	"cancel":               {"label": "Cancel (Esc)",          "category": "Selection", "key": KEY_ESCAPE,   "mods": []},
+	"select_linked":        {"label": "Select Linked at Hover","category": "Selection", "key": KEY_L,        "mods": []},
+	"select_linked_expand": {"label": "Expand to Linked",      "category": "Selection", "key": KEY_L,        "mods": ["ctrl"]},
+
+	# Edit
+	"nudge_up":           {"label": "Nudge Up",             "category": "Edit",      "key": KEY_W,        "mods": []},
+	"nudge_left":         {"label": "Nudge Left",           "category": "Edit",      "key": KEY_A,        "mods": []},
+	"nudge_down":         {"label": "Nudge Down",           "category": "Edit",      "key": KEY_S,        "mods": []},
+	"nudge_right":        {"label": "Nudge Right",          "category": "Edit",      "key": KEY_D,        "mods": []},
+	"alt_nudge_up":       {"label": "Sub-pixel Nudge Up",   "category": "Edit",      "key": KEY_UP,       "mods": ["alt"]},
+	"alt_nudge_down":     {"label": "Sub-pixel Nudge Down", "category": "Edit",      "key": KEY_DOWN,     "mods": ["alt"]},
+	"alt_nudge_left":     {"label": "Sub-pixel Nudge Left", "category": "Edit",      "key": KEY_LEFT,     "mods": ["alt"]},
+	"alt_nudge_right":    {"label": "Sub-pixel Nudge Right","category": "Edit",      "key": KEY_RIGHT,    "mods": ["alt"]},
+	"snap_next":          {"label": "Snap Step Next",       "category": "Edit",      "key": KEY_HOME,     "mods": []},
+	"snap_prev":          {"label": "Snap Step Previous",   "category": "Edit",      "key": KEY_END,      "mods": []},
+
+	# View
+	"recenter_view":      {"label": "Recenter View",        "category": "View",      "key": KEY_F,        "mods": []},
+	"zoom_to_fit":        {"label": "Zoom to Fit Polygon",  "category": "View",      "key": KEY_F,        "mods": ["shift"]},
+
+	# Preview tools
+	"preview_tri":        {"label": "New Triangle",         "category": "Tools",     "key": KEY_T,        "mods": []},
+	"preview_tri_e":      {"label": "Stitch Triangle",      "category": "Tools",     "key": KEY_Y,        "mods": []},
+	"preview_cut":        {"label": "Cut Triangle",         "category": "Tools",     "key": KEY_X,        "mods": []},
+	"preview_paint":      {"label": "Paint Cursor",         "category": "Tools",     "key": KEY_P,        "mods": []},
+}
+
+
+const CATEGORY_ORDER: Array[String] = ["Modes", "Selection", "Edit", "Tools", "View"]

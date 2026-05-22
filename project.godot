@@ -16,7 +16,7 @@ config/icon="res://icon.svg"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/clipboard_image_paste/plugin.cfg")
+enabled=PackedStringArray("res://addons/clipboard_image_paste/plugin.cfg", "res://addons/polygon_2d_plus/plugin.cfg")
 
 [physics]
 
