@@ -27,8 +27,7 @@ static func default_triangle_pts(center: Vector2, size: float = DEFAULT_TRIANGLE
 # ---- Face-mode Delete: drop selected triangles, then clean orphans ------
 
 static func remove_selected_faces(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null:
+	if not session.has_target():
 		return false
 	if session.edit_mode != session.MODE_FACE:
 		return false
@@ -38,7 +37,7 @@ static func remove_selected_faces(session) -> bool:
 	# Translate cache face-indices back to polygons-entry indices via the
 	# face_entry provenance map (Stage 3). Restrict to Tri-tagged entries —
 	# Remove Tri shouldn't drop Poly outlines (those have a dedicated path).
-	var polys_old: Array = node.polygons
+	var polys_old: Array = session.current_polygons()
 	var old_kind: PackedByteArray = session.layer_kind
 	var entries_to_drop: Dictionary = {}
 	for f in session.selected_faces:
@@ -68,9 +67,9 @@ static func remove_selected_faces(session) -> bool:
 
 	# Tri-only path: drop orphan vertices left behind by the removed
 	# triangles (matches the old behaviour for Triangle Bag nodes).
-	var pts_old: PackedVector2Array = node.polygon
-	var colors_old: PackedColorArray = node.vertex_colors
-	var uvs_old: PackedVector2Array = node.uv
+	var pts_old: PackedVector2Array = session.current_polygon()
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
 	var pts_new: PackedVector2Array = pts_old
 	var colors_new: PackedColorArray = colors_old
 	var uvs_new: PackedVector2Array = uvs_old
@@ -84,20 +83,11 @@ static func remove_selected_faces(session) -> bool:
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Remove Triangles")
-	ur.add_do_property(node, "polygon", pts_new)
-	ur.add_do_property(node, "vertex_colors", colors_new)
-	ur.add_do_property(node, "polygons", polys_new)
+	session.stage_polygon_change(ur, pts_new, pts_old)
+	session.stage_vertex_colors_change(ur, colors_new, colors_old)
 	if uvs_old.size() > 0:
-		ur.add_do_property(node, "uv", uvs_new)
-	ur.add_undo_property(node, "polygon", pts_old)
-	ur.add_undo_property(node, "vertex_colors", colors_old)
-	ur.add_undo_property(node, "polygons", polys_old)
-	if uvs_old.size() > 0:
-		ur.add_undo_property(node, "uv", uvs_old)
-	# layer_kind is part of the same undo step so undo/redo doesn't leave
-	# `polygons` and the kind meta drifting apart.
-	ur.add_do_method(node, "set_meta", "polygon2d_pp_layer_kind", new_kind)
-	ur.add_undo_method(node, "set_meta", "polygon2d_pp_layer_kind", old_kind)
+		session.stage_uv_change(ur, uvs_new, uvs_old)
+	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, old_kind)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated()
@@ -107,27 +97,23 @@ static func remove_selected_faces(session) -> bool:
 # ---- Compact: drop orphan vertices (Triangle Bag only) -----------------
 
 static func compact(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or not session.is_triangle_bag():
+	if not session.has_target() or not session.is_triangle_bag():
 		return false
-	var pts_old: PackedVector2Array = node.polygon
-	var polys_old: Array = node.polygons
-	var compact_result := _compact_using_polys(pts_old, node.vertex_colors, node.uv, polys_old)
+	var pts_old: PackedVector2Array = session.current_polygon()
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
+	var polys_old: Array = session.current_polygons()
+	var compact_result := _compact_using_polys(pts_old, colors_old, uvs_old, polys_old)
 	if compact_result.pts.size() == pts_old.size():
 		return false  # nothing orphan
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Compact Vertices")
-	ur.add_do_property(node, "polygon", compact_result.pts)
-	ur.add_do_property(node, "vertex_colors", compact_result.colors)
-	ur.add_do_property(node, "polygons", compact_result.polys)
-	if node.uv.size() > 0:
-		ur.add_do_property(node, "uv", compact_result.uvs)
-	ur.add_undo_property(node, "polygon", pts_old)
-	ur.add_undo_property(node, "vertex_colors", node.vertex_colors)
-	ur.add_undo_property(node, "polygons", polys_old)
-	if node.uv.size() > 0:
-		ur.add_undo_property(node, "uv", node.uv)
+	session.stage_polygon_change(ur, compact_result.pts, pts_old)
+	session.stage_vertex_colors_change(ur, compact_result.colors, colors_old)
+	if uvs_old.size() > 0:
+		session.stage_uv_change(ur, compact_result.uvs, uvs_old)
+	session.stage_polygons_change(ur, compact_result.polys, polys_old, session.layer_kind, session.layer_kind)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated()
@@ -181,14 +167,13 @@ static func _compact_using_polys(
 # Rebuilds polygon + polygons so no two triangles share a vertex. Useful for
 # per-face color editing (each face's verts can be painted independently).
 static func triangle_cut(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or not session.is_triangle_bag():
+	if not session.has_target() or not session.is_triangle_bag():
 		return false
-	var pts_old: PackedVector2Array = node.polygon
-	var colors_old: PackedColorArray = node.vertex_colors
-	var uvs_old: PackedVector2Array = node.uv
-	var polys_old: Array = node.polygons
-	var default_color: Color = node.color
+	var pts_old: PackedVector2Array = session.current_polygon()
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
+	var polys_old: Array = session.current_polygons()
+	var default_color: Color = session.current_default_color()
 
 	var new_pts := PackedVector2Array()
 	var new_colors := PackedColorArray()
@@ -219,16 +204,11 @@ static func triangle_cut(session) -> bool:
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Triangle Cut")
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_do_property(node, "vertex_colors", new_colors)
-	ur.add_do_property(node, "polygons", new_polys)
+	session.stage_polygon_change(ur, new_pts, pts_old)
+	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
-		ur.add_do_property(node, "uv", new_uvs)
-	ur.add_undo_property(node, "polygon", pts_old)
-	ur.add_undo_property(node, "vertex_colors", colors_old)
-	ur.add_undo_property(node, "polygons", polys_old)
-	if uvs_old.size() > 0:
-		ur.add_undo_property(node, "uv", uvs_old)
+		session.stage_uv_change(ur, new_uvs, uvs_old)
+	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated()
@@ -240,8 +220,7 @@ static func triangle_cut(session) -> bool:
 # rewritten; any triangle that collapses to a degenerate (2 or 3 identical
 # vertex indices) is dropped.
 static func merge_selected_verts(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null:
+	if not session.has_target():
 		return false
 	if session.edit_mode != session.MODE_VERTEX:
 		return false
@@ -249,11 +228,11 @@ static func merge_selected_verts(session) -> bool:
 	if sel.size() < 2:
 		return false
 
-	var pts_old: PackedVector2Array = node.polygon
+	var pts_old: PackedVector2Array = session.current_polygon()
 	var n: int = pts_old.size()
-	var colors_old: PackedColorArray = node.vertex_colors
-	var uvs_old: PackedVector2Array = node.uv
-	var polys_old: Array = node.polygons
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
+	var polys_old: Array = session.current_polygons()
 
 	# Compute average position of selected vertices.
 	var sum_x := 0.0
@@ -307,16 +286,11 @@ static func merge_selected_verts(session) -> bool:
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Merge Vertices")
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_do_property(node, "vertex_colors", new_colors)
-	ur.add_do_property(node, "polygons", new_polys)
+	session.stage_polygon_change(ur, new_pts, pts_old)
+	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
-		ur.add_do_property(node, "uv", new_uvs)
-	ur.add_undo_property(node, "polygon", pts_old)
-	ur.add_undo_property(node, "vertex_colors", colors_old)
-	ur.add_undo_property(node, "polygons", polys_old)
-	if uvs_old.size() > 0:
-		ur.add_undo_property(node, "uv", uvs_old)
+		session.stage_uv_change(ur, new_uvs, uvs_old)
+	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated()
@@ -327,8 +301,7 @@ static func merge_selected_verts(session) -> bool:
 # its own copy. The first triangle keeps the original index; subsequent ones
 # get a fresh duplicate.
 static func split_selected_verts(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or not session.is_triangle_bag():
+	if not session.has_target() or not session.is_triangle_bag():
 		return false
 	if session.edit_mode != session.MODE_VERTEX:
 		return false
@@ -336,10 +309,10 @@ static func split_selected_verts(session) -> bool:
 	if sel.is_empty():
 		return false
 
-	var pts_old: PackedVector2Array = node.polygon
-	var colors_old: PackedColorArray = node.vertex_colors
-	var uvs_old: PackedVector2Array = node.uv
-	var polys_old: Array = node.polygons
+	var pts_old: PackedVector2Array = session.current_polygon()
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
+	var polys_old: Array = session.current_polygons()
 
 	var new_pts: PackedVector2Array = pts_old.duplicate()
 	var new_colors: PackedColorArray = colors_old.duplicate()
@@ -373,16 +346,11 @@ static func split_selected_verts(session) -> bool:
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Split Vertices")
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_do_property(node, "vertex_colors", new_colors)
-	ur.add_do_property(node, "polygons", new_polys)
+	session.stage_polygon_change(ur, new_pts, pts_old)
+	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
-		ur.add_do_property(node, "uv", new_uvs)
-	ur.add_undo_property(node, "polygon", pts_old)
-	ur.add_undo_property(node, "vertex_colors", colors_old)
-	ur.add_undo_property(node, "polygons", polys_old)
-	if uvs_old.size() > 0:
-		ur.add_undo_property(node, "uv", uvs_old)
+		session.stage_uv_change(ur, new_uvs, uvs_old)
+	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind)
 	ur.commit_action()
 	session.notify_polygon_mutated()
 	return true
@@ -392,8 +360,7 @@ static func split_selected_verts(session) -> bool:
 # Selected edges must form a closed triangle: 3 unique vertices, each appearing
 # in exactly 2 of the 3 edges.
 static func fill_triangle_from_edges(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or not session.is_triangle_bag():
+	if not session.has_target() or not session.is_triangle_bag():
 		return false
 	if session.edit_mode != session.MODE_EDGE:
 		return false
@@ -413,14 +380,15 @@ static func fill_triangle_from_edges(session) -> bool:
 			return false
 
 	var verts: Array = counts.keys()
-	var polys_old: Array = node.polygons
+	var polys_old: Array = session.current_polygons()
 	var polys_new: Array = polys_old.duplicate()
 	polys_new.append(PackedInt32Array([verts[0], verts[1], verts[2]]))
+	var new_kind: PackedByteArray = session.layer_kind.duplicate()
+	new_kind.append(session.LAYER_KIND_TRI)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Fill Triangle from Edges")
-	ur.add_do_property(node, "polygons", polys_new)
-	ur.add_undo_property(node, "polygons", polys_old)
+	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
 	session.notify_polygon_mutated()
 	return true
@@ -429,22 +397,22 @@ static func fill_triangle_from_edges(session) -> bool:
 # ---- Fill from Vertices (3 selected verts → 1 new triangle, Triangle Bag) -
 
 static func fill_triangle_from_verts(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or not session.is_triangle_bag():
+	if not session.has_target() or not session.is_triangle_bag():
 		return false
 	if session.edit_mode != session.MODE_VERTEX:
 		return false
 	if session.selected_vertices.size() != 3:
 		return false
 	var verts: PackedInt32Array = session.selected_vertices
-	var polys_old: Array = node.polygons
+	var polys_old: Array = session.current_polygons()
 	var polys_new: Array = polys_old.duplicate()
 	polys_new.append(PackedInt32Array([verts[0], verts[1], verts[2]]))
+	var new_kind: PackedByteArray = session.layer_kind.duplicate()
+	new_kind.append(session.LAYER_KIND_TRI)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Fill Triangle from 3 Verts")
-	ur.add_do_property(node, "polygons", polys_new)
-	ur.add_undo_property(node, "polygons", polys_old)
+	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
 	session.notify_polygon_mutated()
 	return true
@@ -459,8 +427,7 @@ static func fill_triangle_from_verts(session) -> bool:
 # polygons only outline edges are valid — inner triangulation edges are
 # skipped.
 static func subdivide_selected_edges(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null:
+	if not session.has_target():
 		return false
 	if session.edit_mode != session.MODE_EDGE:
 		return false
@@ -468,18 +435,18 @@ static func subdivide_selected_edges(session) -> bool:
 	if sel.is_empty():
 		return false
 
-	var pts_old: PackedVector2Array = node.polygon
-	var colors_old: PackedColorArray = node.vertex_colors
-	var uvs_old: PackedVector2Array = node.uv
-	var polys_old: Array = node.polygons
-	var default_color: Color = node.color
+	var pts_old: PackedVector2Array = session.current_polygon()
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
+	var polys_old: Array = session.current_polygons()
+	var default_color: Color = session.current_default_color()
 
 	if session.is_triangle_bag():
-		return _subdivide_triangle_bag(session, node, pts_old, colors_old, uvs_old, polys_old, default_color, sel)
-	return _subdivide_outline(session, node, pts_old, colors_old, uvs_old, default_color, sel)
+		return _subdivide_triangle_bag(session, pts_old, colors_old, uvs_old, polys_old, default_color, sel)
+	return _subdivide_outline(session, pts_old, colors_old, uvs_old, default_color, sel)
 
 
-static func _subdivide_triangle_bag(session, node, pts_old, colors_old, uvs_old, polys_old, default_color, sel) -> bool:
+static func _subdivide_triangle_bag(session, pts_old, colors_old, uvs_old, polys_old, default_color, sel) -> bool:
 	var new_pts: PackedVector2Array = pts_old.duplicate()
 	var new_colors: PackedColorArray = colors_old.duplicate()
 	var new_uvs: PackedVector2Array = uvs_old.duplicate()
@@ -561,22 +528,25 @@ static func _subdivide_triangle_bag(session, node, pts_old, colors_old, uvs_old,
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Subdivide Edges")
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_do_property(node, "vertex_colors", new_colors)
-	ur.add_do_property(node, "polygons", new_polys)
+	session.stage_polygon_change(ur, new_pts, pts_old)
+	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if have_uvs:
-		ur.add_do_property(node, "uv", new_uvs)
-	ur.add_undo_property(node, "polygon", pts_old)
-	ur.add_undo_property(node, "vertex_colors", colors_old)
-	ur.add_undo_property(node, "polygons", polys_old)
-	if have_uvs:
-		ur.add_undo_property(node, "uv", uvs_old)
+		session.stage_uv_change(ur, new_uvs, uvs_old)
+	# Subdivide can grow the polygons array (3-way splits etc.) — rebuild
+	# layer_kind by length-inference for any tail entries beyond the old.
+	var new_kind: PackedByteArray = session.layer_kind.duplicate()
+	while new_kind.size() < new_polys.size():
+		var idx: int = new_kind.size()
+		var entry: Variant = new_polys[idx]
+		var sz: int = (entry as PackedInt32Array).size() if entry is PackedInt32Array else 0
+		new_kind.append(session.LAYER_KIND_TRI if sz == 3 else session.LAYER_KIND_POLY)
+	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
 	session.notify_polygon_mutated()
 	return true
 
 
-static func _subdivide_outline(session, node, pts_old, colors_old, uvs_old, default_color, sel) -> bool:
+static func _subdivide_outline(session, pts_old, colors_old, uvs_old, default_color, sel) -> bool:
 	# Outline mode: insert midpoints into the polygon array between consecutive
 	# verts. Inner triangulation edges in the selection are skipped.
 	var n: int = pts_old.size()
@@ -631,14 +601,11 @@ static func _subdivide_outline(session, node, pts_old, colors_old, uvs_old, defa
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Subdivide Edges")
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_undo_property(node, "polygon", pts_old)
+	session.stage_polygon_change(ur, new_pts, pts_old)
 	if has_explicit_colors:
-		ur.add_do_property(node, "vertex_colors", new_colors)
-		ur.add_undo_property(node, "vertex_colors", colors_old)
+		session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if have_uvs:
-		ur.add_do_property(node, "uv", new_uvs)
-		ur.add_undo_property(node, "uv", uvs_old)
+		session.stage_uv_change(ur, new_uvs, uvs_old)
 	ur.commit_action()
 	session.notify_polygon_mutated()
 	return true
@@ -646,16 +613,15 @@ static func _subdivide_outline(session, node, pts_old, colors_old, uvs_old, defa
 
 # ---- Test Seamless: duplicate polygon in a 3×3 grid to preview tiling ----
 static func test_seamless(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or not session.is_triangle_bag():
+	if not session.has_target() or not session.is_triangle_bag():
 		return false
-	var pts_old: PackedVector2Array = node.polygon
+	var pts_old: PackedVector2Array = session.current_polygon()
 	if pts_old.is_empty():
 		return false
-	var polys_old: Array = node.polygons
-	var colors_old: PackedColorArray = node.vertex_colors
-	var uvs_old: PackedVector2Array = node.uv
-	var default_color: Color = node.color
+	var polys_old: Array = session.current_polygons()
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
+	var default_color: Color = session.current_default_color()
 	var frame: float = float(session.frame_size)
 
 	var new_pts: PackedVector2Array = pts_old.duplicate()
@@ -686,59 +652,18 @@ static func test_seamless(session) -> bool:
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Test Seamless")
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_do_property(node, "vertex_colors", new_colors)
-	ur.add_do_property(node, "polygons", new_polys)
+	session.stage_polygon_change(ur, new_pts, pts_old)
+	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
-		ur.add_do_property(node, "uv", new_uvs)
-	ur.add_undo_property(node, "polygon", pts_old)
-	ur.add_undo_property(node, "vertex_colors", colors_old)
-	ur.add_undo_property(node, "polygons", polys_old)
-	if uvs_old.size() > 0:
-		ur.add_undo_property(node, "uv", uvs_old)
+		session.stage_uv_change(ur, new_uvs, uvs_old)
+	# Test Seamless replicates the polygon 9x; each replicated triangle is a
+	# Tri entry. Length-infer the layer_kind tail to keep it aligned.
+	var new_kind: PackedByteArray = session.layer_kind.duplicate()
+	while new_kind.size() < new_polys.size():
+		new_kind.append(session.LAYER_KIND_TRI)
+	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
 	session.notify_polygon_mutated()
 	return true
 
 
-# ---- Mirror Mode metadata persistence -----------------------------------
-
-static func read_mirror_mode(node: Polygon2D) -> bool:
-	if node == null:
-		return false
-	if not node.has_meta("polygon2d_mirror_mode"):
-		return false
-	return bool(node.get_meta("polygon2d_mirror_mode"))
-
-
-static func read_mirror_axis_x(node: Polygon2D, default_value: float) -> float:
-	if node == null:
-		return default_value
-	if not node.has_meta("polygon2d_mirror_axis_x"):
-		return default_value
-	return float(node.get_meta("polygon2d_mirror_axis_x"))
-
-
-static func write_mirror_mode(session, enabled: bool) -> void:
-	var node: Polygon2D = session.edited_node
-	if node == null:
-		return
-	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Toggle Mirror Mode")
-	ur.add_do_method(node, "set_meta", "polygon2d_mirror_mode", enabled)
-	ur.add_undo_method(node, "set_meta", "polygon2d_mirror_mode", not enabled)
-	ur.commit_action()
-
-
-static func write_mirror_axis_x(session, axis_x: float) -> void:
-	var node: Polygon2D = session.edited_node
-	if node == null:
-		return
-	var prev := read_mirror_axis_x(node, axis_x)
-	if is_equal_approx(prev, axis_x):
-		return
-	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Set Mirror Axis X")
-	ur.add_do_method(node, "set_meta", "polygon2d_mirror_axis_x", axis_x)
-	ur.add_undo_method(node, "set_meta", "polygon2d_mirror_axis_x", prev)
-	ur.commit_action()

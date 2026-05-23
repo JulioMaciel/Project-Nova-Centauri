@@ -5,6 +5,7 @@ const CanvasView := preload("res://addons/polygon_2d_plus/editor/canvas_view.gd"
 const EditSession := preload("res://addons/polygon_2d_plus/editor/edit_session.gd")
 const GeometryOps := preload("res://addons/polygon_2d_plus/editor/tools/geometry_ops.gd")
 const ShortcutSettingsUI := preload("res://addons/polygon_2d_plus/editor/shortcuts/shortcut_settings_ui.gd")
+const PolyPlusArtScript := preload("res://addons/polygon_2d_plus/nodes/poly_plus_art.gd")
 
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
@@ -54,6 +55,10 @@ var _shortcuts_window: Window = null
 var _magnet_button: Button = null
 var _swatch_row: HBoxContainer = null
 var _swatch_buttons: Array[Button] = []
+var _new_button: Button = null
+var _save_button: Button = null
+var _save_as_button: Button = null
+var _save_as_dialog: EditorFileDialog = null
 
 
 func _init() -> void:
@@ -116,6 +121,41 @@ func _build_toolbar() -> void:
 # ---- Row 1: shared (mode-agnostic) ----
 
 func _build_toolbar_shared() -> void:
+	# File group: New / Save / Save As. New creates an in-memory PolyPlusArt
+	# (no `.tres` yet — Save As writes it out); Save overwrites an existing
+	# `resource_path`; Save As prompts for one regardless.
+	var theme_file := EditorInterface.get_editor_theme()
+	_new_button = Button.new()
+	_new_button.tooltip_text = "New PolyPlusArt: create a blank art resource and load it. Use Save As to write it to disk."
+	if theme_file and theme_file.has_icon("New", "EditorIcons"):
+		_new_button.icon = theme_file.get_icon("New", "EditorIcons")
+	else:
+		_new_button.text = "New"
+	_new_button.pressed.connect(_on_new_pressed)
+	_toolbar.add_child(_new_button)
+
+	_save_button = Button.new()
+	_save_button.tooltip_text = "Save: overwrite the current `.tres` on disk. Disabled until the resource has been Save-As'd at least once."
+	if theme_file and theme_file.has_icon("Save", "EditorIcons"):
+		_save_button.icon = theme_file.get_icon("Save", "EditorIcons")
+	else:
+		_save_button.text = "Save"
+	_save_button.pressed.connect(_on_save_pressed)
+	_toolbar.add_child(_save_button)
+	_action_extra_widgets.append(_save_button)
+
+	_save_as_button = Button.new()
+	_save_as_button.tooltip_text = "Save As: write the current PolyPlusArt to a `.tres` file."
+	if theme_file and theme_file.has_icon("SaveAs", "EditorIcons"):
+		_save_as_button.icon = theme_file.get_icon("SaveAs", "EditorIcons")
+	else:
+		_save_as_button.text = "Save As"
+	_save_as_button.pressed.connect(_on_save_as_pressed)
+	_toolbar.add_child(_save_as_button)
+	_action_extra_widgets.append(_save_as_button)
+
+	_toolbar.add_child(VSeparator.new())
+
 	_mode_button_group = ButtonGroup.new()
 
 	_mode_buttons[MODE_VERTEX] = _add_mode_button(
@@ -465,7 +505,7 @@ func _wire_session() -> void:
 	if not _session.state_changed.is_connected(_on_session_state_changed):
 		_session.state_changed.connect(_on_session_state_changed)
 	# Initial sync of every UI surface from current session state.
-	_on_node_changed(_session.edited_node)
+	_on_target_changed()
 	_on_snap_changed(_session.snap_step())
 	_refresh_frame_size_combo(_session.frame_size)
 	_on_mode_changed(_session.edit_mode)
@@ -484,7 +524,7 @@ func _on_session_state_changed(hint: StringName) -> void:
 		return
 	match hint:
 		&"node":
-			_on_node_changed(_session.edited_node)
+			_on_target_changed()
 		&"snap":
 			_on_snap_changed(_session.snap_step())
 		&"frame_size":
@@ -512,43 +552,57 @@ func _on_session_state_changed(hint: StringName) -> void:
 
 
 func _on_polygon_mutated() -> void:
-	_on_node_changed(_session.edited_node)
+	_on_target_changed()
 
 
-func _on_node_changed(node: Polygon2D) -> void:
-	if node == null:
+# Target-agnostic refresh — called from set_resource / set_node hints,
+# polygon mutation hints, and the initial wire. Replaces the legacy
+# _on_node_changed(node) signal handler.
+func _on_target_changed() -> void:
+	var has_target: bool = _session != null and _session.has_target()
+	if not has_target:
 		_node_label.text = "(none)"
-		_status_label.text = "No node loaded. Select a Polygon2D node."
+		_status_label.text = "No PolyPlus art loaded. Click a .tres in the FileSystem tab."
 	else:
-		_node_label.text = "%s (%s)" % [node.name, node.get_class()]
+		var label: String = _target_display_name()
+		_node_label.text = label
 		_status_label.text = "Editing %s — %d verts, %d edges, %d faces" % [
-			_scene_relative_path(node), _session.vertex_count(),
-			_session.edge_count(), _session.face_count()
+			label, _session.vertex_count(), _session.edge_count(), _session.face_count()
 		]
-	# Inner-edges button only relevant for nodes where outline/inner distinction exists.
+	# Inner-edges button only relevant for targets where outline/inner distinction exists.
 	if _inner_edges_button != null and _session != null:
-		_inner_edges_button.visible = node != null and _session.supports_inner_edges()
+		_inner_edges_button.visible = has_target and _session.supports_inner_edges()
 	# Paint previews always work; their host row is row 1, so just gate on
-	# has_node. Triangle-placement previews are tagged into _row_tri_only and
-	# handled separately by `_refresh_row2_visibility`.
-	var has_node: bool = node != null
+	# has_target. Triangle-placement previews are tagged into _row_tri_only
+	# and handled separately by `_refresh_row2_visibility`.
 	for k in _preview_buttons.keys():
 		var btn: Button = _preview_buttons[k]
 		var is_triangle_btn: bool = k == PREVIEW_TRI or k == PREVIEW_TRI_E or k == PREVIEW_CUT
 		if not is_triangle_btn:
-			btn.visible = has_node
+			btn.visible = has_target
 	if _ribbon_picker != null:
-		_ribbon_picker.visible = has_node
-	# Row 1 action buttons always visible while a node is loaded; row 2 ones
+		_ribbon_picker.visible = has_target
+	# Row 1 action buttons always visible while a target is loaded; row 2 ones
 	# are gated by the active-layer subset (refresh below).
 	for ab in _action_buttons:
-		ab.visible = has_node
+		ab.visible = has_target
 	for w in _action_extra_widgets:
-		w.visible = has_node
+		w.visible = has_target
 	if _mirror_mode_button != null:
-		_mirror_mode_button.visible = has_node
-		_refresh_mirror_button_from_node(node)
+		_mirror_mode_button.visible = has_target
+	# Save is greyed-out until the resource has a `resource_path` — until
+	# then the only meaningful write is Save As.
+	if _save_button != null:
+		var has_path: bool = has_target and _session.edited_resource.resource_path != ""
+		_save_button.disabled = not has_path
 	_on_session_active_layer_changed()
+
+
+func _target_display_name() -> String:
+	if _session == null or _session.edited_resource == null:
+		return "(none)"
+	var rp: String = _session.edited_resource.resource_path
+	return rp.get_file() if rp != "" else "(unsaved PolyPlusArt)"
 
 
 func _on_session_active_layer_changed() -> void:
@@ -562,7 +616,7 @@ func _on_session_active_layer_changed() -> void:
 func _refresh_active_layer_label() -> void:
 	if _active_layer_label == null or _session == null:
 		return
-	if _session.edited_node == null:
+	if not _session.has_target():
 		_active_layer_label.text = ""
 		return
 	if _session.active_layer_index == EditSession.ACTIVE_LAYER_TRI:
@@ -645,22 +699,13 @@ func _on_session_paint_color_changed(c: Color) -> void:
 		_ribbon_picker.color = c
 
 
-func _refresh_mirror_button_from_node(node: Polygon2D) -> void:
-	# Kept for back-compat with _on_node_changed call; actual refresh now flows
-	# through _on_session_mirror_changed.
-	if _mirror_mode_button == null:
-		return
-	if node == null:
-		_mirror_mode_button.set_pressed_no_signal(false)
-
-
 func _on_session_mirror_changed(enabled: bool, _axis_x: float) -> void:
 	if _mirror_mode_button != null:
 		_mirror_mode_button.set_pressed_no_signal(enabled)
 
 
 func _on_lock_toggle_pressed() -> void:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
 	if _session.edit_mode != MODE_VERTEX:
 		return
@@ -710,6 +755,57 @@ func _on_subdivide_pressed() -> void:
 		GeometryOps.subdivide_selected_edges(_session)
 
 
+func _on_new_pressed() -> void:
+	if _session == null:
+		return
+	var art: Resource = PolyPlusArtScript.new()
+	_session.set_resource(art)
+
+
+func _on_save_pressed() -> void:
+	if _session == null or not _session.has_target():
+		return
+	var art: Resource = _session.edited_resource
+	if art.resource_path == "":
+		_on_save_as_pressed()
+		return
+	var err: int = ResourceSaver.save(art, art.resource_path)
+	if err != OK:
+		push_error("[PolyPlus] save failed for %s: %s" % [art.resource_path, err])
+
+
+func _on_save_as_pressed() -> void:
+	if _session == null or not _session.has_target():
+		return
+	if _save_as_dialog == null:
+		_save_as_dialog = EditorFileDialog.new()
+		_save_as_dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
+		_save_as_dialog.access = EditorFileDialog.ACCESS_RESOURCES
+		_save_as_dialog.add_filter("*.tres", "PolyPlusArt resource")
+		_save_as_dialog.file_selected.connect(_on_save_as_path_picked)
+		EditorInterface.get_base_control().add_child(_save_as_dialog)
+	var art: Resource = _session.edited_resource
+	if art.resource_path != "":
+		_save_as_dialog.current_path = art.resource_path
+	else:
+		_save_as_dialog.current_file = "untitled.tres"
+	_save_as_dialog.popup_centered_ratio(0.6)
+
+
+func _on_save_as_path_picked(path: String) -> void:
+	if _session == null or not _session.has_target():
+		return
+	var art: Resource = _session.edited_resource
+	var err: int = ResourceSaver.save(art, path)
+	if err != OK:
+		push_error("[PolyPlus] save failed for %s: %s" % [path, err])
+		return
+	# Re-load so resource_path is populated and any future Save targets disk.
+	var saved: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+	if saved != null:
+		_session.set_resource(saved)
+
+
 func _on_settings_pressed() -> void:
 	if _session == null or _session.shortcuts == null:
 		return
@@ -721,7 +817,7 @@ func _on_settings_pressed() -> void:
 
 
 func _on_mirror_mode_toggled(pressed: bool) -> void:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
 	_session.set_mirror_enabled(pressed)
 
@@ -738,7 +834,7 @@ func _on_session_edge_insert_changed(enabled: bool) -> void:
 
 func _on_tri_layer_pressed() -> void:
 	# Jump the editor to the (always-present) Tri layer.
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
 	_session.set_active_layer(EditSession.ACTIVE_LAYER_TRI)
 
@@ -746,7 +842,7 @@ func _on_tri_layer_pressed() -> void:
 func _on_add_poly_pressed() -> void:
 	# Append a fresh Poly layer (starter equilateral triangle at frame
 	# centre) and switch the editor to it. Single undo step.
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
 	_session.add_poly_layer()
 

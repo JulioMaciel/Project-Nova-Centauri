@@ -21,17 +21,16 @@ static func apply_alt_nudge(session, direction: Vector2, alt_index: int) -> bool
 
 
 static func delete_selected_vertices(session) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null:
+	if not session.has_target():
 		return false
 	if session.edit_mode != session.MODE_VERTEX:
 		# Edge/face delete handled in Slice 3.
 		return false
 	if session.selected_vertices.is_empty():
 		return false
-	var pts: PackedVector2Array = node.polygon
-	var colors: PackedColorArray = node.vertex_colors
-	var uvs: PackedVector2Array = node.uv
+	var pts: PackedVector2Array = session.current_polygon()
+	var colors: PackedColorArray = session.current_vertex_colors()
+	var uvs: PackedVector2Array = session.current_uv()
 
 	var keep_mask: Array[bool] = []
 	keep_mask.resize(pts.size())
@@ -57,9 +56,12 @@ static func delete_selected_vertices(session) -> bool:
 			remap[i] = -1
 
 	# Remap or drop any triangle that referenced a deleted vertex.
-	var old_polys: Array = node.polygons
+	var old_polys: Array = session.current_polygons()
 	var new_polys: Array = []
-	for poly in old_polys:
+	var old_kind: PackedByteArray = session.layer_kind
+	var new_kind := PackedByteArray()
+	for entry_idx in old_polys.size():
+		var poly: Variant = old_polys[entry_idx]
 		if not (poly is PackedInt32Array):
 			continue
 		var still_valid := true
@@ -71,17 +73,15 @@ static func delete_selected_vertices(session) -> bool:
 			remapped.push_back(remap[v])
 		if still_valid:
 			new_polys.append(remapped)
+			new_kind.append(old_kind[entry_idx] if entry_idx < old_kind.size() else session.LAYER_KIND_TRI)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Delete Vertices")
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_do_property(node, "vertex_colors", new_colors)
-	ur.add_do_property(node, "uv", new_uvs)
-	ur.add_do_property(node, "polygons", new_polys)
-	ur.add_undo_property(node, "polygon", pts)
-	ur.add_undo_property(node, "vertex_colors", colors)
-	ur.add_undo_property(node, "uv", uvs)
-	ur.add_undo_property(node, "polygons", old_polys)
+	session.stage_polygon_change(ur, new_pts, pts)
+	session.stage_vertex_colors_change(ur, new_colors, colors)
+	if uvs.size() > 0:
+		session.stage_uv_change(ur, new_uvs, uvs)
+	session.stage_polygons_change(ur, new_polys, old_polys, new_kind, old_kind)
 	ur.commit_action()
 
 	session.clear_selection()
@@ -90,13 +90,12 @@ static func delete_selected_vertices(session) -> bool:
 
 
 static func _apply_delta(session, delta: Vector2, action_name: String) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null:
+	if not session.has_target():
 		return false
 	var indices: PackedInt32Array = session.filter_out_locked(session.implied_vertex_set())
 	if indices.is_empty():
 		return false
-	var pts: PackedVector2Array = node.polygon
+	var pts: PackedVector2Array = session.current_polygon()
 	var new_pts: PackedVector2Array = pts.duplicate()
 
 	var sorted: Array = []
@@ -120,8 +119,7 @@ static func _apply_delta(session, delta: Vector2, action_name: String) -> bool:
 		return false
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action(action_name)
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_undo_property(node, "polygon", pts)
+	session.stage_polygon_change(ur, new_pts, pts)
 	ur.commit_action()
 	session.notify_polygon_mutated()
 	return true

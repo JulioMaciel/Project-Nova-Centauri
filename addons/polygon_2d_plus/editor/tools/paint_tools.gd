@@ -41,8 +41,7 @@ static func _implied_vertex_set_for_hit(session, hit_index: int) -> PackedInt32A
 
 
 static func paint_vertices(session, indices: PackedInt32Array, color: Color) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or indices.is_empty():
+	if not session.has_target() or indices.is_empty():
 		return false
 	# Gate to the active layer: paint only affects verts owned by the
 	# currently focused layer. Without this, a paint commit in vertex mode
@@ -55,9 +54,9 @@ static func paint_vertices(session, indices: PackedInt32Array, color: Color) -> 
 	if filtered.is_empty():
 		return false
 	indices = filtered
-	var n: int = node.polygon.size()
-	var old_colors: PackedColorArray = node.vertex_colors
-	var default_color: Color = node.color
+	var n: int = session.current_polygon().size()
+	var old_colors: PackedColorArray = session.current_vertex_colors()
+	var default_color: Color = session.current_default_color()
 
 	var new_colors := PackedColorArray()
 	new_colors.resize(n)
@@ -79,8 +78,7 @@ static func paint_vertices(session, indices: PackedInt32Array, color: Color) -> 
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Paint Vertex Colors")
-	ur.add_do_property(node, "vertex_colors", new_colors)
-	ur.add_undo_property(node, "vertex_colors", old_colors)
+	session.stage_vertex_colors_change(ur, new_colors, old_colors)
 	ur.commit_action()
 	session.notify_polygon_mutated()
 	session.record_paint_color_used(color)
@@ -92,12 +90,11 @@ static func paint_vertices(session, indices: PackedInt32Array, color: Color) -> 
 # - Edge mode:   paint both endpoints with the average of those two endpoints' colors.
 # - Face mode:   paint all three triangle vertices with the average of those three colors.
 static func paint_avg_at_hit(session, hit_index: int) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or hit_index < 0:
+	if not session.has_target() or hit_index < 0:
 		return false
-	var n: int = node.polygon.size()
-	var old_colors: PackedColorArray = node.vertex_colors
-	var default_color: Color = node.color
+	var n: int = session.current_polygon().size()
+	var old_colors: PackedColorArray = session.current_vertex_colors()
+	var default_color: Color = session.current_default_color()
 
 	var target := PackedInt32Array()
 	var neighbors := PackedInt32Array()

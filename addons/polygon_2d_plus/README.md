@@ -22,9 +22,11 @@ or by editing [project.godot](project.godot):
 enabled=PackedStringArray("res://addons/polygon_2d_plus/plugin.cfg")
 ```
 
-A new **PolyPlus** tab appears in the top tab bar. Every `Polygon2D`
-inspector grows an *Open in PolyPlus editor* button that loads the
-node into the tab.
+A new **PolyPlus** tab appears in the top tab bar. Art is authored as
+standalone `PolyPlusArt` resources (`.tres` files): **left-click a
+`PolyPlusArt` in the FileSystem dock** to open it in the PolyPlus tab.
+Scene-tree clicks on a `PolyPlusInstance` follow its `art` ref into the
+same editor path.
 
 ## Where everything lives
 
@@ -32,11 +34,13 @@ node into the tab.
 addons/polygon_2d_plus/
 ├── plugin.cfg                       # EditorPlugin registration
 ├── plugin.gd                        # @tool extends EditorPlugin — main entry
+├── nodes/
+│   ├── poly_plus_art.gd             # Resource class — the authoritative art data
+│   └── poly_plus_instance.gd        # @tool extends Polygon2D — runtime renderer
 └── editor/
     ├── main_screen.gd               # the PolyPlus tab Control: toolbar + canvas + status bar
     ├── canvas_view.gd               # pan / zoom / grid / frame / draw / input pipeline
     ├── edit_session.gd              # shared state (RefCounted); single source of truth
-    ├── inspector_plugin.gd          # adds "Open in PolyPlus editor" button on every Polygon2D
     ├── tools/
     │   ├── marquee.gd               # box-select state machine
     │   ├── drag_move.gd             # drag-move snapshot + commit
@@ -44,23 +48,34 @@ addons/polygon_2d_plus/
     │   ├── preview_tools.gd         # New Triangle / Stitch / Cut helpers
     │   ├── paint_tools.gd           # paint / paint-avg helpers
     │   └── geometry_ops.gd          # one-shot topology ops (Triangle Cut, Merge, Split,
-    │                                # Compact, Fill V, Fill E, Remove Tri, Test Seamless,
-    │                                # mirror persistence, etc.)
+    │                                # Compact, Fill V, Fill E, Remove Tri, Test Seamless)
     └── shortcuts/
         ├── defaults.gd              # const DEFAULTS dict: action_id → {label, category, key, mods}
         ├── shortcut_registry.gd     # RefCounted; persists to user://polygon_2d_plus_shortcuts.json
         └── shortcut_settings_ui.gd  # floating Window for click-to-rebind UX
 ```
 
-**There is no GDScript node subclass.** The addon edits a stock
-`Polygon2D` directly. A node can hold a mix of *layers*: one singleton
-**Tri layer** (the union of every 3-vertex `polygons` entry tagged as a
-triangle) plus any number of **Poly layers** (each an N-vertex closed
-outline; one entry per layer). Layer kinds are tracked per-entry via
-the `polygon2d_pp_layer_kind` metadata (parallel `PackedByteArray` to
-`polygons`), and the currently active layer is stored in
-`polygon2d_pp_active_layer`. **Tri is the new default** for nodes
-without explicit meta.
+**Data lives in `PolyPlusArt` resources, not on nodes.** A `PolyPlusArt`
+holds: `polygon` (vertex bag), `vertex_colors`, `uv`, plus the layer
+model split into two `Array[PackedInt32Array]` fields — `tri_layer`
+(each entry a 3-vertex triangle in the singleton **Tri layer**) and
+`poly_layers` (each entry an N-vertex closed outline; one entry per
+**Poly layer**). Per-art settings (`frame_size`, `mirror_enabled`,
+`mirror_axis_x`, `locked_verts`) live on the same resource.
+
+A `PolyPlusInstance` (extends `Polygon2D`) is the runtime renderer:
+on `_ready` and on `Resource.changed`, it pushes `art.polygon` +
+`art.render_polygons()` (which concatenates `tri_layer + poly_layers`)
++ `art.vertex_colors` + `art.uv` into the inherited `Polygon2D`
+properties. Multiple instances may reference the same `PolyPlusArt` —
+edits to the resource propagate to every instance in the scene.
+
+The split into `tri_layer` / `poly_layers` makes the layer model
+**structural**: no parallel `layer_kind` meta is needed in the
+resource. The editor still operates on a flat `polygons` view +
+`layer_kind: PackedByteArray` cache in `EditSession`, and the
+`stage_polygons_change` helper splits that flat view back into the
+resource's two layer arrays on every commit.
 
 ## How to work with this addon
 
@@ -77,6 +92,8 @@ rather than greping blindly.
 | add / rename / remove a toolbar button or tooltip | [main_screen.gd](addons/polygon_2d_plus/editor/main_screen.gd) `_build_toolbar_shared()` (line 1, shared) / `_build_toolbar_tri_only()` / `_build_toolbar_poly_only()` (line 2, mode-specific subsets) |
 | register a new keyboard shortcut | [shortcuts/defaults.gd](addons/polygon_2d_plus/editor/shortcuts/defaults.gd) `DEFAULTS` dict + handler in [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) `_dispatch_action()` |
 | change canvas pan / zoom / grid / frame / mirror axis draw | [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) `_draw*` family |
+| change the art data model | [nodes/poly_plus_art.gd](addons/polygon_2d_plus/nodes/poly_plus_art.gd) (`polygon` / `vertex_colors` / `uv` / `tri_layer` / `poly_layers` / `frame_size` / `mirror_*` / `locked_verts`) |
+| change the runtime renderer | [nodes/poly_plus_instance.gd](addons/polygon_2d_plus/nodes/poly_plus_instance.gd) (`_resync` / `art` setter / `_ready`) |
 | change the layer model | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `layer_kind` / `active_layer_index` / `add_poly_layer` / `set_active_layer` / `_sync_layer_kind_to_polygons` / `layer_for_face` / `layer_for_edge` / `layers_for_vertex` / `entry_to_layer_index` / `current_layer_verts` / `is_vertex_in_active_layer` |
 | add / change a selection helper | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `toggle_in_selection` / `select_only` / `add_to_selection` / `select_linked_from_hover` / `expand_to_linked` / `implied_vertex_set` |
 | change drag / nudge / snap behavior | [tools/drag_move.gd](addons/polygon_2d_plus/editor/tools/drag_move.gd) + [tools/nudge.gd](addons/polygon_2d_plus/editor/tools/nudge.gd). Both gate to the active layer via `EditSession.is_vertex_in_active_layer` and `canvas_view.gd` `_filter_to_active_layer`. |
@@ -87,7 +104,7 @@ rather than greping blindly.
 | change mirror behavior | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `set_mirror_enabled` / `set_mirror_axis_x` / `mirror_counterparts` |
 | change vertex-lock behavior | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `toggle_locks` / `filter_out_locked` / `is_vertex_locked` |
 | add a one-shot geometry op | drop a static function into [tools/geometry_ops.gd](addons/polygon_2d_plus/editor/tools/geometry_ops.gd), then call `_add_action_button(...)` in [main_screen.gd](addons/polygon_2d_plus/editor/main_screen.gd) — pick the right row builder (`_build_toolbar_shared` for mode-agnostic, `_build_toolbar_tri_only` for Tri-layer ops, `_build_toolbar_poly_only` for Poly-layer ops) |
-| change the inspector entry button | [editor/inspector_plugin.gd](addons/polygon_2d_plus/editor/inspector_plugin.gd) |
+| change how a resource / node opens into the editor | [plugin.gd](addons/polygon_2d_plus/plugin.gd) `_handles` / `_edit` / `_on_editor_selection_changed` / `_resolve_art` |
 | change shortcut capture UI | [shortcuts/shortcut_settings_ui.gd](addons/polygon_2d_plus/editor/shortcuts/shortcut_settings_ui.gd) (registry storage lives in [shortcut_registry.gd](addons/polygon_2d_plus/editor/shortcuts/shortcut_registry.gd)) |
 
 ## How the editor is organised
@@ -95,8 +112,19 @@ rather than greping blindly.
 Architectural concepts only — see the source for current button names,
 shortcuts, default values, and exact numbers.
 
+- **`EditSession.set_resource(art: PolyPlusArt)`** is the single entry
+  point. Every read goes through accessors (`current_polygon()`,
+  `current_polygons()`, `current_vertex_colors()`, `current_uv()`,
+  `current_default_color()`) that pull from `edited_resource`; every
+  write goes through `stage_polygon_change` / `stage_polygons_change`
+  / `stage_vertex_colors_change` / `stage_uv_change`, which add do/undo
+  property writes on the resource plus an explicit `emit_changed` on
+  both branches so subscribing `PolyPlusInstance` nodes re-render in
+  lockstep. `stage_polygons_change` is where the flat editor view
+  (`new_polygons` + parallel `new_kind` byte array) splits back into
+  the resource's `tri_layer` / `poly_layers` arrays.
 - **Single shared state in `EditSession`** (RefCounted). Holds the
-  edited node, edit mode, three per-mode selection arrays, snap value,
+  open resource, edit mode, three per-mode selection arrays, snap value,
   frame size, hover indices, preview state, paint colour, recent-colour
   palette, mirror state, per-entry `layer_kind` array, active-layer
   index, vertex-magnet flag, locked vertex set, Poly-mode edge-insert
@@ -185,18 +213,17 @@ shortcuts, default values, and exact numbers.
   hovered or selected verts and commits one undo step on close.
   Alt + MMB opens a ColorPicker bound to the ribbon swatch (no vertex
   change, no undo step).
-- **Mirror Mode**: a per-node bool (`polygon2d_mirror_mode` meta) with
-  an axis stored in `polygon2d_mirror_axis_x`. While on, drag / nudge
+- **Mirror Mode**: lives on the `PolyPlusArt` resource
+  (`mirror_enabled` / `mirror_axis_x`). While on, drag / nudge
   resolve a *mirror counterpart* via `mirror_counterparts(indices)` —
   the existing vertex closest to `(2·axis − x, y)` within tolerance —
   and apply the mirrored delta. Drag and nudge refuse to push any
   vertex across the axis so the mirror invariant can't be corrupted.
   Triangle-placement previews on the read-only half no-op. The pink
   axis line is drawn on the canvas overlay.
-- **Vertex locking**: per-node, persisted to the
-  `polygon2d_pp_locked` meta. Locked vertices stay put through drag,
-  nudge, and delete; `EditSession.toggle_locks(indices)` flips
-  locks in one undo step.
+- **Vertex locking**: lives on the `PolyPlusArt.locked_verts` field.
+  Locked vertices stay put through drag, nudge, and delete;
+  `EditSession.toggle_locks(indices)` flips locks in one undo step.
 - **Vertex magnet**: when on, drag-end snaps the moved vertex onto an
   existing nearby vertex within tolerance, merging them. Toggle via
   `EditSession.set_vertex_magnet`.
@@ -204,12 +231,15 @@ shortcuts, default values, and exact numbers.
   colour into a session-side most-recent-first list, persisted to
   `user://polygon_2d_plus_palette.json` and exposed on the toolbar as
   click-to-restore swatches.
-- **Inspector entry**: every `Polygon2D` inspector gets an *Open in
-  PolyPlus editor* button via `inspector_plugin.gd::_parse_begin`.
-  Pressing it sets the main screen to the PolyPlus tab and loads the
-  node into the session. The plugin also watches
-  `EditorSelection.selection_changed` and silently loads the first
-  `Polygon2D` in the selection.
+- **Entry points**: `plugin.gd::_handles` claims `PolyPlusArt`
+  resources and `PolyPlusInstance` nodes (subclasses of `Polygon2D`).
+  `_edit` and the silent `EditorSelection.selection_changed` hook both
+  route through `_resolve_art(object)`, which returns the
+  `PolyPlusArt` for the click (the object itself if it's a resource,
+  the `art` ref if it's a `PolyPlusInstance`) and then calls
+  `set_resource(art)`. There is no inspector button — FileSystem-tab
+  click is the canonical entry, with scene-tree click as a parallel
+  affordance for navigating from an instance back to its art.
 - **Shortcuts**: every keyboard action goes through
   `EditSession.shortcuts.match_event(event)` → `action_id` →
   `match`-statement dispatch in
@@ -227,57 +257,27 @@ shortcuts, default values, and exact numbers.
   window) to revert.
 - **Per-user recent paint palette**:
   `user://polygon_2d_plus_palette.json`.
-- **Per-node mirror state**: `polygon2d_mirror_mode` (bool) and
-  `polygon2d_mirror_axis_x` (float) metas on the `Polygon2D`,
-  serialized into the scene file.
-- **Per-node layer kinds**: `polygon2d_pp_layer_kind`
-  (`PackedByteArray` parallel to `polygons`), 0 = Tri triangle, 1 =
-  Poly outline. Kept in lockstep with `polygons` via
-  `_sync_layer_kind_to_polygons` on every mutation; untagged data
-  defaults to length-inference (3-vert → Tri, else → Poly).
-- **Per-node active layer**: `polygon2d_pp_active_layer` (int). `-1`
-  is the Tri layer; `>= 0` is a Poly entry index into `polygons`.
-- **Per-node frame size**: `polygon2d_pp_frame_size` (int) meta —
-  falls back to the session default if absent.
-- **Per-node locked vertices**: `polygon2d_pp_locked`
-  (`PackedInt32Array`) meta.
-- **Per-node selection** (debounced 0.3 s after the last change):
-  `polygon2d_pp_sel_v` / `_sel_e` / `_sel_f` (`PackedInt32Array`)
-  metas, so closing and re-opening a node restores what the user was
-  working on.
+- **Per-art data**: serialized to the `PolyPlusArt` `.tres` file —
+  `polygon`, `vertex_colors`, `uv`, `tri_layer`, `poly_layers`,
+  `frame_size`, `mirror_enabled`, `mirror_axis_x`, `locked_verts`.
+  One art piece = one `.tres`; instancing is by file-reference.
+- **Per-instance state**: only the `Polygon2D` transform + `modulate`
+  + `z_index` live on the in-scene node. The strict-view rule: nodes
+  carry no per-instance vertex overrides; if you need divergence,
+  duplicate the resource or use *Make Local*.
 - **Not persisted** (session-only, reset on editor restart): edit
   mode, preview mode, snap value defaults, paint ribbon colour, hover
   indices, inner-edge visibility, vertex magnet toggle, Poly-mode
-  edge-insert toggle.
+  edge-insert toggle, active layer index, per-mode selection sets —
+  all editor workflow state.
 
-## Coexistence with the C++ build (migration)
+## Coexistence with the C++ build
 
-Both editors can be enabled at the same time during migration:
-
-- The C++ `PolyPlus` / `Triangles2D` classes (from the custom Godot
-  build) still load scenes that reference them, and are still editable
-  via the canvas-hook editor inside the 2D tab.
-- The GDScript addon edits any `Polygon2D` — including those C++
-  subclasses — via the PolyPlus main-screen tab. The inspector button
-  appears on every `Polygon2D` instance.
-
-There is no automatic migration of saved scenes. To move a rock from
-the C++ types to plain `Polygon2D` for use with the addon:
-
-1. Open the scene in the custom build.
-2. Right-click the node → *Change Type* → `Polygon2D`.
-3. Open the node in the PolyPlus tab. With no
-   `polygon2d_pp_layer_kind` meta present, the addon length-infers
-   layer kinds (3-vert `polygons` entries → Tri layer, others → Poly).
-   On the first edit the inferred tags are persisted.
-
-Once every scene is migrated and the addon has parity for any
-in-flight feature, the custom build will be archived per the
-*Persisting the engine changes* section of
-[CUSTOM_GODOT_BUILD.md](CUSTOM_GODOT_BUILD.md), and `type="PolyPlus"`
-/ `type="Triangles2D"` references in `.tscn` files will need a
-one-time retype to `type="Polygon2D"` with the appropriate per-entry
-`polygon2d_pp_layer_kind` meta written by the addon on first save.
+The custom Godot build documented in
+[CUSTOM_GODOT_BUILD.md](CUSTOM_GODOT_BUILD.md) edits `Polygon2D` nodes
+directly and predates the resource model. The addon is now the
+canonical toolchain; archive the C++ build per the *Persisting the
+engine changes* section of that doc.
 
 ## Renderer choice (2D-only)
 

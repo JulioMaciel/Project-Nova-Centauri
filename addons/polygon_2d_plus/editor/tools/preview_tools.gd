@@ -29,13 +29,13 @@ static func tri_vertices(center: Vector2, size: float) -> PackedVector2Array:
 
 
 static func commit_new_triangle(session, world_center: Vector2, size: float) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or not session.is_triangle_bag():
+	if not session.has_target() or not session.is_triangle_bag():
 		return false
-	var pts: PackedVector2Array = node.polygon
-	var colors: PackedColorArray = node.vertex_colors
-	var uvs: PackedVector2Array = node.uv
-	var polys: Array = node.polygons.duplicate()
+	var pts: PackedVector2Array = session.current_polygon()
+	var colors: PackedColorArray = session.current_vertex_colors()
+	var uvs: PackedVector2Array = session.current_uv()
+	var old_polys: Array = session.current_polygons()
+	var polys: Array = old_polys.duplicate()
 	var n := pts.size()
 	var tri := tri_vertices(world_center, size)
 
@@ -46,18 +46,17 @@ static func commit_new_triangle(session, world_center: Vector2, size: float) -> 
 	var new_uvs := _extend_uvs(uvs, new_pts.size())
 	polys.append(PackedInt32Array([n, n + 1, n + 2]))
 
-	_commit_triangle_mutation(session, node, "PolyPlus: New Triangle",
-		pts, new_pts, colors, new_colors, uvs, new_uvs, node.polygons, polys)
+	_commit_triangle_mutation(session, "PolyPlus: New Triangle",
+		pts, new_pts, colors, new_colors, uvs, new_uvs, old_polys, polys)
 	return true
 
 
 # ---- Y : stitch new vertex into existing edge ---------------------------
 
 static func find_nearest_edge_world(session, world_pos: Vector2, max_world_dist: float) -> int:
-	var node: Polygon2D = session.edited_node
-	if node == null:
+	if not session.has_target():
 		return -1
-	var pts: PackedVector2Array = node.polygon
+	var pts: PackedVector2Array = session.current_polygon()
 	var ec: int = session.edge_count()
 	var best := -1
 	var best_dist := max_world_dist
@@ -74,25 +73,24 @@ static func stitch_ghost(session, edge_idx: int, new_vert_pos: Vector2) -> Packe
 	# Returns the three ghost vertices: edge_a, edge_b, new_vert.
 	if edge_idx < 0 or edge_idx >= session.edge_count():
 		return PackedVector2Array()
-	var node: Polygon2D = session.edited_node
-	if node == null:
+	if not session.has_target():
 		return PackedVector2Array()
 	var ep: Vector2i = session.edge_endpoints(edge_idx)
-	var pts: PackedVector2Array = node.polygon
+	var pts: PackedVector2Array = session.current_polygon()
 	return PackedVector2Array([pts[ep.x], pts[ep.y], new_vert_pos])
 
 
 static func commit_stitch(session, edge_idx: int, world_pos: Vector2) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or not session.is_triangle_bag():
+	if not session.has_target() or not session.is_triangle_bag():
 		return false
 	if edge_idx < 0 or edge_idx >= session.edge_count():
 		return false
 	var ep: Vector2i = session.edge_endpoints(edge_idx)
-	var pts: PackedVector2Array = node.polygon
-	var colors: PackedColorArray = node.vertex_colors
-	var uvs: PackedVector2Array = node.uv
-	var polys: Array = node.polygons.duplicate()
+	var pts: PackedVector2Array = session.current_polygon()
+	var colors: PackedColorArray = session.current_vertex_colors()
+	var uvs: PackedVector2Array = session.current_uv()
+	var old_polys: Array = session.current_polygons()
+	var polys: Array = old_polys.duplicate()
 	var n := pts.size()
 
 	var new_pts := pts.duplicate()
@@ -101,8 +99,8 @@ static func commit_stitch(session, edge_idx: int, world_pos: Vector2) -> bool:
 	var new_uvs := _extend_uvs(uvs, new_pts.size())
 	polys.append(PackedInt32Array([ep.x, ep.y, n]))
 
-	_commit_triangle_mutation(session, node, "PolyPlus: Stitch Triangle",
-		pts, new_pts, colors, new_colors, uvs, new_uvs, node.polygons, polys)
+	_commit_triangle_mutation(session, "PolyPlus: Stitch Triangle",
+		pts, new_pts, colors, new_colors, uvs, new_uvs, old_polys, polys)
 	return true
 
 
@@ -112,11 +110,10 @@ static func commit_stitch(session, edge_idx: int, world_pos: Vector2) -> bool:
 # face is the triangle under cursor; edge_k is which of its three edges is closest;
 # t is the projection parameter (clamped [0.05, 0.95]) of cursor onto that edge.
 static func cut_target_world(session, face_idx: int, world_pos: Vector2) -> Dictionary:
-	var node: Polygon2D = session.edited_node
-	if node == null or face_idx < 0 or face_idx >= session.face_count():
+	if not session.has_target() or face_idx < 0 or face_idx >= session.face_count():
 		return {}
 	var fi: Vector3i = session.face_indices(face_idx)
-	var pts: PackedVector2Array = node.polygon
+	var pts: PackedVector2Array = session.current_polygon()
 	var verts := [pts[fi.x], pts[fi.y], pts[fi.z]]
 	var best_edge := 0
 	var best_t := 0.5
@@ -140,11 +137,10 @@ static func cut_target_world(session, face_idx: int, world_pos: Vector2) -> Dict
 
 # Returns the cut line as two world-space points (apex, cut_point), or empty.
 static func cut_ghost_line(session, face_idx: int, edge_k: int, t: float) -> PackedVector2Array:
-	var node: Polygon2D = session.edited_node
-	if node == null or face_idx < 0 or face_idx >= session.face_count():
+	if not session.has_target() or face_idx < 0 or face_idx >= session.face_count():
 		return PackedVector2Array()
 	var fi: Vector3i = session.face_indices(face_idx)
-	var pts: PackedVector2Array = node.polygon
+	var pts: PackedVector2Array = session.current_polygon()
 	var v_a: int = _vec3i_index(fi, edge_k)
 	var v_b: int = _vec3i_index(fi, (edge_k + 1) % 3)
 	var v_apex: int = _vec3i_index(fi, (edge_k + 2) % 3)
@@ -153,12 +149,11 @@ static func cut_ghost_line(session, face_idx: int, edge_k: int, t: float) -> Pac
 
 
 static func commit_cut(session, face_idx: int, edge_k: int, t: float) -> bool:
-	var node: Polygon2D = session.edited_node
-	if node == null or not session.is_triangle_bag():
+	if not session.has_target() or not session.is_triangle_bag():
 		return false
 	if face_idx < 0 or face_idx >= session.face_count():
 		return false
-	var polys_old: Array = node.polygons
+	var polys_old: Array = session.current_polygons()
 	if face_idx >= polys_old.size():
 		return false
 	var orig_poly = polys_old[face_idx]
@@ -168,9 +163,9 @@ static func commit_cut(session, face_idx: int, edge_k: int, t: float) -> bool:
 	var v_a: int = orig_poly[edge_k]
 	var v_b: int = orig_poly[(edge_k + 1) % 3]
 	var v_apex: int = orig_poly[(edge_k + 2) % 3]
-	var pts: PackedVector2Array = node.polygon
-	var colors: PackedColorArray = node.vertex_colors
-	var uvs: PackedVector2Array = node.uv
+	var pts: PackedVector2Array = session.current_polygon()
+	var colors: PackedColorArray = session.current_vertex_colors()
+	var uvs: PackedVector2Array = session.current_uv()
 	var cut_pos: Vector2 = pts[v_a].lerp(pts[v_b], t)
 	var n := pts.size()
 
@@ -184,7 +179,7 @@ static func commit_cut(session, face_idx: int, edge_k: int, t: float) -> bool:
 	new_polys[face_idx] = PackedInt32Array([v_a, n, v_apex])
 	new_polys.append(PackedInt32Array([n, v_b, v_apex]))
 
-	_commit_triangle_mutation(session, node, "PolyPlus: Cut Triangle",
+	_commit_triangle_mutation(session, "PolyPlus: Cut Triangle",
 		pts, new_pts, colors, new_colors, uvs, new_uvs, polys_old, new_polys)
 	return true
 
@@ -192,7 +187,7 @@ static func commit_cut(session, face_idx: int, edge_k: int, t: float) -> bool:
 # ---- Helpers ------------------------------------------------------------
 
 static func _commit_triangle_mutation(
-	session, node: Polygon2D, action_name: String,
+	session, action_name: String,
 	old_pts: PackedVector2Array, new_pts: PackedVector2Array,
 	old_colors: PackedColorArray, new_colors: PackedColorArray,
 	old_uvs: PackedVector2Array, new_uvs: PackedVector2Array,
@@ -200,16 +195,15 @@ static func _commit_triangle_mutation(
 ) -> void:
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action(action_name)
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_do_property(node, "vertex_colors", new_colors)
-	ur.add_do_property(node, "polygons", new_polys)
+	session.stage_polygon_change(ur, new_pts, old_pts)
+	session.stage_vertex_colors_change(ur, new_colors, old_colors)
 	if old_uvs.size() > 0:
-		ur.add_do_property(node, "uv", new_uvs)
-	ur.add_undo_property(node, "polygon", old_pts)
-	ur.add_undo_property(node, "vertex_colors", old_colors)
-	ur.add_undo_property(node, "polygons", old_polys)
-	if old_uvs.size() > 0:
-		ur.add_undo_property(node, "uv", old_uvs)
+		session.stage_uv_change(ur, new_uvs, old_uvs)
+	# Preview tools always append Tri triangles; extend layer_kind to match.
+	var new_kind: PackedByteArray = session.layer_kind.duplicate()
+	while new_kind.size() < new_polys.size():
+		new_kind.append(session.LAYER_KIND_TRI)
+	session.stage_polygons_change(ur, new_polys, old_polys, new_kind, session.layer_kind)
 	ur.commit_action()
 	session.notify_polygon_mutated()
 

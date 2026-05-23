@@ -187,11 +187,10 @@ func _refresh_empty_overlay() -> void:
 	if _session == null:
 		_empty_overlay.visible = false
 		return
-	var node: Polygon2D = _session.edited_node
-	if node == null:
+	if not _session.has_target():
 		_empty_overlay.visible = true
-		_empty_label.text = "No Polygon2D selected."
-		_empty_button.text = "Create new Polygon2D"
+		_empty_label.text = "No PolyPlus art loaded."
+		_empty_button.text = "Click a .tres in the FileSystem tab"
 		_empty_action_mode = _EMPTY_ACTION_CREATE
 	elif _session.vertex_count() == 0:
 		_empty_overlay.visible = true
@@ -237,19 +236,19 @@ func _create_new_polygon2d() -> void:
 
 
 func _initialize_default_triangle() -> void:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
-	var node: Polygon2D = _session.edited_node
 	var frame: float = float(_session.frame_size)
 	var new_pts: PackedVector2Array = GeometryOps.default_triangle_pts(Vector2(frame, frame) * 0.5)
+	var old_pts: PackedVector2Array = _session.current_polygon()
+	var old_polygons: Array = _session.current_polygons()
+	var new_polys: Array = [PackedInt32Array([0, 1, 2])] if _session.triangle_bag else old_polygons
 	var ur: EditorUndoRedoManager = _session.undo_redo
 	ur.create_action("PolyPlus: Initialize Triangle")
-	ur.add_do_property(node, "polygon", new_pts)
-	ur.add_undo_property(node, "polygon", node.polygon)
+	_session.stage_polygon_change(ur, new_pts, old_pts)
 	if _session.triangle_bag:
-		var new_polys: Array = [PackedInt32Array([0, 1, 2])]
-		ur.add_do_property(node, "polygons", new_polys)
-		ur.add_undo_property(node, "polygons", node.polygons)
+		var new_kind: PackedByteArray = PackedByteArray([_session.LAYER_KIND_TRI])
+		_session.stage_polygons_change(ur, new_polys, old_polygons, new_kind, _session.layer_kind)
 	ur.commit_action()
 	_session.notify_polygon_mutated()
 
@@ -283,7 +282,7 @@ func _unwire_session() -> void:
 func _on_session_state_changed(hint: StringName) -> void:
 	match hint:
 		&"node":
-			_on_node_changed(_session.edited_node)
+			_on_node_changed()
 		&"selection":
 			queue_redraw()
 		&"mode":
@@ -304,15 +303,16 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_invalidate_hit_cache()
 
 
-func _on_node_changed(node: Polygon2D) -> void:
+func _on_node_changed() -> void:
 	_press_active = false
 	_pressed_index = -1
 	_marquee.release()
 	_drag_move.end()
 	_invalidate_hit_cache()
-	# Try to restore the previous view for this node; fall back to recenter.
-	if node != null and _view_cache.has(node.get_path()):
-		var saved: Dictionary = _view_cache[node.get_path()]
+	# Try to restore the previous view for this target; fall back to recenter.
+	var key: String = _view_cache_key()
+	if key != "" and _view_cache.has(key):
+		var saved: Dictionary = _view_cache[key]
 		_view_offset = saved.get("offset", Vector2.ZERO)
 		_view_zoom = saved.get("zoom", _view_zoom)
 		_view_initialized = true
@@ -323,10 +323,23 @@ func _on_node_changed(node: Polygon2D) -> void:
 	queue_redraw()
 
 
+# Stable identifier for view-state caching — the resource path of the
+# PolyPlusArt currently being edited, falling back to its instance id
+# for an as-yet-unsaved resource.
+func _view_cache_key() -> String:
+	if _session == null or _session.edited_resource == null:
+		return ""
+	var rp: String = _session.edited_resource.resource_path
+	return rp if rp != "" else "(unsaved-resource:%d)" % _session.edited_resource.get_instance_id()
+
+
 func _save_view_state() -> void:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
-	_view_cache[_session.edited_node.get_path()] = {
+	var key: String = _view_cache_key()
+	if key == "":
+		return
+	_view_cache[key] = {
 		"offset": _view_offset, "zoom": _view_zoom,
 	}
 
@@ -338,8 +351,8 @@ func _on_mode_changed(_mode: int) -> void:
 	_marquee.release()
 	if _drag_move.active:
 		# Bail out cleanly: restore original geometry, no undo.
-		if _session != null and _session.edited_node != null:
-			_session.edited_node.polygon = _drag_move.original_pts.duplicate()
+		if _session != null and _session.has_target():
+			_session.write_polygon_preview(_drag_move.original_pts.duplicate())
 		_drag_move.end()
 	_invalidate_hit_cache()
 	queue_redraw()
@@ -363,8 +376,8 @@ func _on_preview_changed(_mode: int) -> void:
 	_pressed_index = -1
 	_marquee.release()
 	if _drag_move.active:
-		if _session != null and _session.edited_node != null:
-			_session.edited_node.polygon = _drag_move.original_pts.duplicate()
+		if _session != null and _session.has_target():
+			_session.write_polygon_preview(_drag_move.original_pts.duplicate())
 		_drag_move.end()
 	_preview_hit_edge = -1
 	_preview_hit_face = -1
@@ -395,10 +408,10 @@ func _recenter_view() -> void:
 
 
 func _zoom_to_fit() -> void:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		_recenter_view()
 		return
-	var pts: PackedVector2Array = _session.edited_node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	if pts.size() < 2:
 		_recenter_view()
 		return
@@ -431,7 +444,7 @@ func _draw() -> void:
 	_draw_grid()
 	_draw_axes()
 	_draw_frame()
-	if _session != null and _session.edited_node != null and is_instance_valid(_session.edited_node):
+	if _session != null and _session.has_target():
 		_draw_polygon_fill()
 		_draw_face_highlights()
 		_draw_edges()
@@ -504,8 +517,7 @@ func _draw_frame() -> void:
 func _draw_polygon_fill() -> void:
 	# Render the polygon fill the same way Godot's Polygon2D itself would —
 	# triangulated, with per-vertex colors.
-	var node: Polygon2D = _session.edited_node
-	var pts: PackedVector2Array = node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	if pts.size() < 3:
 		return
 	var colors := _build_vertex_colors(pts.size())
@@ -526,8 +538,7 @@ func _draw_polygon_fill() -> void:
 func _draw_face_highlights() -> void:
 	if _session.edit_mode != MODE_FACE:
 		return
-	var node: Polygon2D = _session.edited_node
-	var pts: PackedVector2Array = node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	var face_count: int = _session.face_count()
 	var active_layer: int = _session.active_layer_index
 	for f in face_count:
@@ -559,8 +570,7 @@ func _draw_edges() -> void:
 	# Triangle Bag nodes have no outline/inner distinction so all their edges render.
 	if _session.edit_mode != MODE_EDGE:
 		return
-	var node: Polygon2D = _session.edited_node
-	var pts: PackedVector2Array = node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	var edge_count: int = _session.edge_count()
 	var show_inner: bool = _session.show_inner_edges or not _session.supports_inner_edges()
 	var sel_edges: PackedInt32Array = _session.selected_edges
@@ -595,8 +605,7 @@ func _draw_vertices() -> void:
 	# to keep the canvas uncluttered.
 	if _session.edit_mode != MODE_VERTEX:
 		return
-	var node: Polygon2D = _session.edited_node
-	var pts: PackedVector2Array = node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	var selected: PackedInt32Array = _session.selected_vertices
 	var hovered: int = _session.hovered_vertex
 	# Precompute active-layer membership once. `current_layer_verts()` is
@@ -670,9 +679,9 @@ func _draw_ghost_triangle(world_pts: PackedVector2Array) -> void:
 func _draw_magnet_ring() -> void:
 	if not _drag_move.active or _magnet_target < 0:
 		return
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
-	var pts: PackedVector2Array = _session.edited_node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	if _magnet_target >= pts.size():
 		return
 	var p: Vector2 = _world_to_screen(pts[_magnet_target])
@@ -690,11 +699,10 @@ func _draw_marquee() -> void:
 
 
 func _build_vertex_colors(n: int) -> PackedColorArray:
-	var node: Polygon2D = _session.edited_node
 	var colors := PackedColorArray()
 	colors.resize(n)
-	var vc: PackedColorArray = node.vertex_colors
-	var default_color: Color = node.color
+	var vc: PackedColorArray = _session.current_vertex_colors()
+	var default_color: Color = _session.current_default_color()
 	for i in n:
 		colors[i] = vc[i] if i < vc.size() else default_color
 	return colors
@@ -703,9 +711,9 @@ func _build_vertex_colors(n: int) -> PackedColorArray:
 # ---- Hit testing --------------------------------------------------------
 
 func _hit_test_vertex(screen_pos: Vector2) -> int:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return -1
-	var pts: PackedVector2Array = _session.edited_node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	var best := -1
 	var best_dist := VERTEX_HIT_RADIUS_PX
 	for i in pts.size():
@@ -718,9 +726,9 @@ func _hit_test_vertex(screen_pos: Vector2) -> int:
 
 
 func _hit_test_edge(screen_pos: Vector2) -> int:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return -1
-	var pts: PackedVector2Array = _session.edited_node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	var show_inner: bool = _session.show_inner_edges or not _session.supports_inner_edges()
 	var best := -1
 	var best_dist := EDGE_HIT_RADIUS_PX
@@ -739,9 +747,9 @@ func _hit_test_edge(screen_pos: Vector2) -> int:
 
 
 func _hit_test_face(screen_pos: Vector2) -> int:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return -1
-	var pts: PackedVector2Array = _session.edited_node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	var fc: int = _session.face_count()
 	for f in fc:
 		var fi: Vector3i = _session.face_indices(f)
@@ -789,10 +797,10 @@ func _marquee_hits() -> PackedInt32Array:
 	# Returns the indices (sorted ascending) of elements fully inside the marquee
 	# in the active mode.
 	var hits := PackedInt32Array()
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return hits
 	var rect: Rect2 = _marquee.rect()
-	var pts: PackedVector2Array = _session.edited_node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	match _session.edit_mode:
 		MODE_VERTEX:
 			for i in pts.size():
@@ -833,7 +841,7 @@ func _apply_marquee_selection() -> void:
 # ---- Drag-move pipeline -------------------------------------------------
 
 func _begin_drag_from_press() -> void:
-	if _session == null or _session.edited_node == null or _pressed_index < 0:
+	if _session == null or not _session.has_target() or _pressed_index < 0:
 		return
 	# If the pressed item isn't in the current selection, replace selection
 	# with just it (or add to it with Shift). Then drag the implied vertex set.
@@ -843,11 +851,11 @@ func _begin_drag_from_press() -> void:
 			_session.add_to_selection(_pressed_index)
 		else:
 			_session.select_only(_pressed_index)
-	_drag_move.begin(_session.edited_node.polygon, _press_pos)
+	_drag_move.begin(_session.current_polygon(), _press_pos)
 
 
 func _apply_drag_move(screen_pos: Vector2) -> void:
-	if not _drag_move.active or _session.edited_node == null:
+	if not _drag_move.active or not _session.has_target():
 		return
 	_drag_move.update(screen_pos)
 	var delta_screen: Vector2 = _drag_move.current_screen - _drag_move.press_screen
@@ -918,21 +926,19 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 			new_pts[m] = _drag_move.original_pts[m] + mirror_delta
 			processed[m] = true
 
-	_session.edited_node.polygon = new_pts
+	_session.write_polygon_preview(new_pts)
 	queue_redraw()
 
 
 func _commit_drag_move() -> void:
 	if not _drag_move.active:
 		return
-	var node: Polygon2D = _session.edited_node
-	var current_pts: PackedVector2Array = node.polygon
+	var current_pts: PackedVector2Array = _session.current_polygon()
 	if current_pts != _drag_move.original_pts:
 		var ur: EditorUndoRedoManager = _session.undo_redo
 		var action_name := _drag_action_name()
 		ur.create_action(action_name)
-		ur.add_do_property(node, "polygon", current_pts)
-		ur.add_undo_property(node, "polygon", _drag_move.original_pts)
+		_session.stage_polygon_change(ur, current_pts, _drag_move.original_pts)
 		ur.commit_action()
 		_session.notify_polygon_mutated()
 	_drag_move.end()
@@ -1067,7 +1073,7 @@ func _on_lmb_press(pos: Vector2, shift: bool) -> void:
 		_space_pan_press_pos = pos
 		_pan_start_offset = _view_offset
 		return
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
 	_press_active = true
 	_press_pos = pos
@@ -1132,14 +1138,14 @@ func _filter_to_active_layer(indices: PackedInt32Array) -> PackedInt32Array:
 # isn't a Poly layer, or no edge is in range.
 func _update_edge_insert_ghost(screen_pos: Vector2) -> void:
 	_edge_insert_valid = false
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
 	if not _session.poly_edge_insert_enabled:
 		return
 	var active: int = _session.active_layer_index
 	if active < 0:
 		return
-	var polys: Array = _session.edited_node.polygons
+	var polys: Array = _session.current_polygons()
 	if active >= polys.size():
 		return
 	var entry: Variant = polys[active]
@@ -1149,7 +1155,7 @@ func _update_edge_insert_ghost(screen_pos: Vector2) -> void:
 	var sz: int = outline.size()
 	if sz < 3:
 		return
-	var pts: PackedVector2Array = _session.edited_node.polygon
+	var pts: PackedVector2Array = _session.current_polygon()
 	var threshold_world: float = EDGE_INSERT_HIT_RADIUS_PX / _view_zoom
 	var best_d_sq: float = threshold_world * threshold_world
 	var best_pt: Vector2 = Vector2.ZERO
@@ -1196,7 +1202,7 @@ func _draw_edge_insert_ghost() -> void:
 # Returns true if the press was consumed (so the dispatch shouldn't fall
 # through to other RMB behaviors).
 func _try_rmb_delete_vertex(screen_pos: Vector2) -> bool:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return false
 	if _session.active_layer_index < 0:
 		return false  # Tri layer — RMB delete is Poly-only by design
@@ -1323,7 +1329,7 @@ func _zoom_at(screen_pos: Vector2, factor: float) -> void:
 func _handle_key(event: InputEventKey) -> bool:
 	if not event.pressed or event.echo:
 		return false
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return false
 	if _session.shortcuts == null:
 		return false
@@ -1408,7 +1414,7 @@ func _update_preview(screen_pos: Vector2) -> void:
 	_preview_cursor_world = _snap_world(world)
 	match _session.preview_mode:
 		PREVIEW_TRI:
-			_preview_valid = _session.edited_node != null
+			_preview_valid = _session.has_target()
 		PREVIEW_TRI_E:
 			_preview_hit_edge = PreviewTools.find_nearest_edge_world(
 				_session, world, PreviewTools.STITCH_MAX_DIST_WORLD)
@@ -1430,7 +1436,7 @@ func _update_preview(screen_pos: Vector2) -> void:
 
 
 func _mmb_instant_paint(screen_pos: Vector2) -> void:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
 	var hit: int = _hit_test_for_mode(screen_pos)
 	var target: PackedInt32Array = PaintTools.resolve_paint_target(_session, hit)
@@ -1442,7 +1448,7 @@ func _mmb_instant_paint(screen_pos: Vector2) -> void:
 # ---- Pickers ------------------------------------------------------------
 
 func _open_live_picker(screen_pos: Vector2) -> void:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
 	if _live_picker_panel != null:
 		return  # already open
@@ -1450,24 +1456,23 @@ func _open_live_picker(screen_pos: Vector2) -> void:
 	var target: PackedInt32Array = PaintTools.resolve_paint_target(_session, hit)
 	if target.is_empty():
 		return
-	var node: Polygon2D = _session.edited_node
-	var n: int = node.polygon.size()
+	var n: int = _session.current_polygon().size()
 	# Materialise vertex_colors so live writes can index any vertex.
-	var working: PackedColorArray = node.vertex_colors.duplicate()
+	var working: PackedColorArray = _session.current_vertex_colors().duplicate()
 	if working.size() < n:
-		var default_color: Color = node.color
+		var default_color: Color = _session.current_default_color()
 		var extended := PackedColorArray()
 		extended.resize(n)
 		for i in n:
 			extended[i] = working[i] if i < working.size() else default_color
 		working = extended
-		node.vertex_colors = working
+		_session.write_vertex_colors_preview(working)
 	_live_picker_target = target
 	_live_picker_snapshot = working.duplicate()
 
 	_live_picker_panel = PopupPanel.new()
 	var picker := ColorPicker.new()
-	picker.color = working[target[0]] if target[0] < working.size() else node.color
+	picker.color = working[target[0]] if target[0] < working.size() else _session.current_default_color()
 	picker.color_changed.connect(_live_picker_paint)
 	_live_picker_panel.add_child(picker)
 	EditorInterface.get_base_control().add_child(_live_picker_panel)
@@ -1476,28 +1481,25 @@ func _open_live_picker(screen_pos: Vector2) -> void:
 
 
 func _live_picker_paint(c: Color) -> void:
-	if _session == null or _session.edited_node == null:
+	if _session == null or not _session.has_target():
 		return
-	var node: Polygon2D = _session.edited_node
-	var colors: PackedColorArray = node.vertex_colors
+	var colors: PackedColorArray = _session.current_vertex_colors().duplicate()
 	for i in _live_picker_target:
 		if i >= 0 and i < colors.size():
 			colors[i] = c
-	node.vertex_colors = colors
+	_session.write_vertex_colors_preview(colors)
 	queue_redraw()
 
 
 func _close_live_picker() -> void:
 	if _live_picker_panel == null:
 		return
-	var node: Polygon2D = _session.edited_node if _session != null else null
-	if node != null:
-		var current: PackedColorArray = node.vertex_colors
+	if _session != null and _session.has_target():
+		var current: PackedColorArray = _session.current_vertex_colors()
 		if current != _live_picker_snapshot:
 			var ur: EditorUndoRedoManager = _session.undo_redo
 			ur.create_action("PolyPlus: Paint Vertex Colors (Picker)")
-			ur.add_do_property(node, "vertex_colors", current)
-			ur.add_undo_property(node, "vertex_colors", _live_picker_snapshot)
+			_session.stage_vertex_colors_change(ur, current, _live_picker_snapshot)
 			ur.commit_action()
 			_session.notify_polygon_mutated()
 	_live_picker_panel.queue_free()
@@ -1570,8 +1572,8 @@ func _handle_escape() -> bool:
 	if _session != null and _session.preview_mode != PREVIEW_NONE:
 		_session.set_preview_mode(PREVIEW_NONE)
 		return true
-	if _drag_move.active and _session.edited_node != null:
-		_session.edited_node.polygon = _drag_move.original_pts.duplicate()
+	if _drag_move.active and _session.has_target():
+		_session.write_polygon_preview(_drag_move.original_pts.duplicate())
 		_drag_move.end()
 		queue_redraw()
 		return true
