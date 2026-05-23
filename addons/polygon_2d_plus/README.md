@@ -6,13 +6,6 @@ dedicated **PolyPlus** main-screen tab (next to *2D / 3D / Script /
 AssetLib*) for authoring `Polygon2D` art. It runs on stock Godot 4.6.2
 — no custom engine build required.
 
-This addon is the **authoritative toolset going forward**. The
-patches-only custom Godot build documented in
-[CUSTOM_GODOT_BUILD.md](CUSTOM_GODOT_BUILD.md) is the legacy path being
-retired; once existing scenes are migrated and the addon has full
-parity, the custom build will be archived. New authoring should use
-this addon.
-
 **Enable the plugin** from *Project Settings → Plugins → Polygon2D+*,
 or by editing [project.godot](project.godot):
 
@@ -57,20 +50,20 @@ addons/polygon_2d_plus/
 
 **Data lives in `PolyPlusArt` resources, not on nodes.** A `PolyPlusArt`
 holds: `polygon` (vertex bag), `vertex_colors`, `uv`, plus the layer
-model split into two `Array[PackedInt32Array]` fields — `tri_layer`
-(each entry a 3-vertex triangle in the singleton **Tri layer**) and
-`poly_layers` (each entry an N-vertex closed outline; one entry per
-**Poly layer**). Per-art settings (`frame_size`, `mirror_enabled`,
+model split into two `Array[PackedInt32Array]` fields — `blender_layer`
+(each entry a 3-vertex triangle in the singleton **Blender layer**) and
+`polygon_layers` (each entry an N-vertex closed outline; one entry per
+**Polygon layer**). Per-art settings (`frame_size`, `mirror_enabled`,
 `mirror_axis_x`, `locked_verts`) live on the same resource.
 
 A `PolyPlusInstance` (extends `Polygon2D`) is the runtime renderer:
 on `_ready` and on `Resource.changed`, it pushes `art.polygon` +
-`art.render_polygons()` (which concatenates `tri_layer + poly_layers`)
+`art.render_polygons()` (which concatenates `blender_layer + polygon_layers`)
 + `art.vertex_colors` + `art.uv` into the inherited `Polygon2D`
 properties. Multiple instances may reference the same `PolyPlusArt` —
 edits to the resource propagate to every instance in the scene.
 
-The split into `tri_layer` / `poly_layers` makes the layer model
+The split into `blender_layer` / `polygon_layers` makes the layer model
 **structural**: no parallel `layer_kind` meta is needed in the
 resource. The editor still operates on a flat `polygons` view +
 `layer_kind: PackedByteArray` cache in `EditSession`, and the
@@ -92,9 +85,9 @@ rather than greping blindly.
 | add / rename / remove a toolbar button or tooltip | [main_screen.gd](addons/polygon_2d_plus/editor/main_screen.gd) `_build_toolbar_shared()` (line 1, shared) / `_build_toolbar_tri_only()` / `_build_toolbar_poly_only()` (line 2, mode-specific subsets) |
 | register a new keyboard shortcut | [shortcuts/defaults.gd](addons/polygon_2d_plus/editor/shortcuts/defaults.gd) `DEFAULTS` dict + handler in [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) `_dispatch_action()` |
 | change canvas pan / zoom / grid / frame / mirror axis draw | [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) `_draw*` family |
-| change the art data model | [nodes/poly_plus_art.gd](addons/polygon_2d_plus/nodes/poly_plus_art.gd) (`polygon` / `vertex_colors` / `uv` / `tri_layer` / `poly_layers` / `frame_size` / `mirror_*` / `locked_verts`) |
+| change the art data model | [nodes/poly_plus_art.gd](addons/polygon_2d_plus/nodes/poly_plus_art.gd) (`polygon` / `vertex_colors` / `uv` / `blender_layer` / `polygon_layers` / `frame_size` / `mirror_*` / `locked_verts`) |
 | change the runtime renderer | [nodes/poly_plus_instance.gd](addons/polygon_2d_plus/nodes/poly_plus_instance.gd) (`_resync` / `art` setter / `_ready`) |
-| change the layer model | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `layer_kind` / `active_layer_index` / `add_poly_layer` / `set_active_layer` / `_sync_layer_kind_to_polygons` / `layer_for_face` / `layer_for_edge` / `layers_for_vertex` / `entry_to_layer_index` / `current_layer_verts` / `is_vertex_in_active_layer` |
+| change the layer model | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `layer_kind` / `active_layer_index` / `add_polygon_layer` / `set_active_layer` / `_sync_layer_kind_to_polygons` / `layer_for_face` / `layer_for_edge` / `layers_for_vertex` / `entry_to_layer_index` / `current_layer_verts` / `is_vertex_in_active_layer` |
 | add / change a selection helper | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `toggle_in_selection` / `select_only` / `add_to_selection` / `select_linked_from_hover` / `expand_to_linked` / `implied_vertex_set` |
 | change drag / nudge / snap behavior | [tools/drag_move.gd](addons/polygon_2d_plus/editor/tools/drag_move.gd) + [tools/nudge.gd](addons/polygon_2d_plus/editor/tools/nudge.gd). Both gate to the active layer via `EditSession.is_vertex_in_active_layer` and `canvas_view.gd` `_filter_to_active_layer`. |
 | change marquee behavior | [tools/marquee.gd](addons/polygon_2d_plus/editor/tools/marquee.gd) + the marquee branches in [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) input handlers |
@@ -122,7 +115,7 @@ shortcuts, default values, and exact numbers.
   both branches so subscribing `PolyPlusInstance` nodes re-render in
   lockstep. `stage_polygons_change` is where the flat editor view
   (`new_polygons` + parallel `new_kind` byte array) splits back into
-  the resource's `tri_layer` / `poly_layers` arrays.
+  the resource's `blender_layer` / `polygon_layers` arrays.
 - **Single shared state in `EditSession`** (RefCounted). Holds the
   open resource, edit mode, three per-mode selection arrays, snap value,
   frame size, hover indices, preview state, paint colour, recent-colour
@@ -133,21 +126,21 @@ shortcuts, default values, and exact numbers.
   `state_changed(hint)` signal with a `HINT_*` discriminator so
   subscribers (the canvas, the toolbar, the status bar) can switch on
   the hint and pull updated data directly from the session.
-- **Tri / Poly layers per node**. A single `Polygon2D` holds one
-  singleton **Tri layer** (the union of every `polygons` entry tagged
-  `LAYER_KIND_TRI`, each a 3-vertex triangle) plus any number of
-  **Poly layers** (each one `polygons` entry tagged `LAYER_KIND_POLY`,
+- **Blender / Polygon layers per node**. A single `Polygon2D` holds one
+  singleton **Blender layer** (the union of every `polygons` entry tagged
+  `LAYER_KIND_BLENDER`, each a 3-vertex triangle) plus any number of
+  **Polygon layers** (each one `polygons` entry tagged `LAYER_KIND_POLYGON`,
   an N-vertex closed outline). Per-entry tags live in the
   `polygon2d_pp_layer_kind` meta. The active layer is stored in
   `polygon2d_pp_active_layer` (`-1` = Tri, `>= 0` = a Poly entry index)
   and drives both the row-2 toolbar contents and the gating of all
-  editing ops. Tri is the default for new nodes; Poly layers are
-  created via the **+ Poly** toolbar button (which appends a starter
-  equilateral triangle at frame centre as a `LAYER_KIND_POLY` entry).
+  editing ops. Tri is the default for new nodes; Polygon layers are
+  created via the **New Polygon** toolbar button (which appends a starter
+  equilateral triangle at frame centre as a `LAYER_KIND_POLYGON` entry).
 - **Three Blender-style edit modes** (vertex / edge / face), available
-  regardless of layer kind. In Poly layers the face list comes from
+  regardless of layer kind. In Polygon layers the face list comes from
   `Geometry2D.triangulate_polygon` of that layer's outline; in the Tri
-  layer each `LAYER_KIND_TRI` entry contributes exactly one face.
+  layer each `LAYER_KIND_BLENDER` entry contributes exactly one face.
   Edges + faces carry per-element provenance (`face_entry` /
   `edge_entry`, parallel to the flat `faces` / `edges` caches) so
   hit-tests can resolve the owning layer.
@@ -155,14 +148,14 @@ shortcuts, default values, and exact numbers.
   to a non-active layer first calls `set_active_layer(target)` then
   proceeds with selection on the now-active layer. There is no
   dedicated layer picker — the only ways to switch are clicking an
-  existing element of the desired layer, or pressing the **Tri layer**
-  button to jump to the Tri layer.
+  existing element of the desired layer, or pressing the **Blender layer**
+  button to jump to the Blender layer.
 - **Two-row ribbon**: row 1 is shared (mode buttons, paint group,
   layer switchers, lock / merge / subdivide, mirror, frame size, snap,
   shortcuts); row 2 swaps its content on `HINT_ACTIVE_LAYER` — Tri
   subset (preview tools, Compact, Tri Cut, Split, Fill V, Fill E,
-  Seamless) when active = Tri, Poly subset (Inner Edges, Insert on
-  Edge) when active = Poly. Shared buttons never appear twice.
+  Seamless) when active = Blender, Polygon subset (Inner Edges, Insert on
+  Edge) when active = Polygon. Shared buttons never appear twice.
 - **Per-mode selection state**: three `PackedInt32Array` sets (vertex,
   edge, face), sorted-and-unique by construction. Membership is `bsearch`
   (`O(log n)`); insertions/removals shift the tail. The **implied
@@ -200,10 +193,10 @@ shortcuts, default values, and exact numbers.
   half when mirror mode is on.
 - **Poly-mode edge-insert + RMB delete**: a Poly-only toolbar toggle
   enables a Godot-Polygon2D-style "ghost vertex on edge hover" — while
-  on, hovering an edge of the active Poly layer's outline draws a small
+  on, hovering an edge of the active Polygon layer's outline draws a small
   ghost circle at the closest point on the edge; LMB inserts a new
   vertex there (`insert_vertex_on_poly_edge`). Independent of the
-  toggle: RMB on a hovered vertex of the active Poly layer removes it
+  toggle: RMB on a hovered vertex of the active Polygon layer removes it
   (`remove_vertex_from_poly_layer`) — refuses below 3 verts; orphan
   vertex slot in `polygon` / `vertex_colors` / `uv` is also dropped if
   no other entry references it.
@@ -258,7 +251,7 @@ shortcuts, default values, and exact numbers.
 - **Per-user recent paint palette**:
   `user://polygon_2d_plus_palette.json`.
 - **Per-art data**: serialized to the `PolyPlusArt` `.tres` file —
-  `polygon`, `vertex_colors`, `uv`, `tri_layer`, `poly_layers`,
+  `polygon`, `vertex_colors`, `uv`, `blender_layer`, `polygon_layers`,
   `frame_size`, `mirror_enabled`, `mirror_axis_x`, `locked_verts`.
   One art piece = one `.tres`; instancing is by file-reference.
 - **Per-instance state**: only the `Polygon2D` transform + `modulate`
@@ -270,14 +263,6 @@ shortcuts, default values, and exact numbers.
   indices, inner-edge visibility, vertex magnet toggle, Poly-mode
   edge-insert toggle, active layer index, per-mode selection sets —
   all editor workflow state.
-
-## Coexistence with the C++ build
-
-The custom Godot build documented in
-[CUSTOM_GODOT_BUILD.md](CUSTOM_GODOT_BUILD.md) edits `Polygon2D` nodes
-directly and predates the resource model. The addon is now the
-canonical toolchain; archive the C++ build per the *Persisting the
-engine changes* section of that doc.
 
 ## Renderer choice (2D-only)
 

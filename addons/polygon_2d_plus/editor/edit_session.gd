@@ -23,19 +23,20 @@ const HINT_VERTEX_MAGNET := &"vertex_magnet"
 const HINT_LOCKED := &"locked"
 const HINT_RECENT_COLORS := &"recent_colors"
 const HINT_POLYGON_MUTATED := &"polygon_mutated"
-# Active layer changed (Tri↔Poly, or switched among Poly layers). Consumers
+# Active layer changed (Blender↔Polygon, or switched among Polygon layers). Consumers
 # refresh the mode-specific toolbar row and any layer-scoped affordances.
 const HINT_ACTIVE_LAYER := &"active_layer"
 # Poly-mode "insert vertex on edge hover" toggle changed. The canvas
 # subscribes to refresh the ghost-vertex preview state.
 const HINT_POLY_EDGE_INSERT := &"poly_edge_insert"
+const HINT_ABSOLUTE_SNAP := &"absolute_snap"
 
 # Per-entry layer kind, parallel to `Polygon2D.polygons` once written out.
-const LAYER_KIND_TRI := 0   # 3-vertex triangle belonging to the singleton Tri layer
-const LAYER_KIND_POLY := 1  # N-vertex closed outline; one entry per Poly layer
+const LAYER_KIND_BLENDER := 0   # 3-vertex triangle belonging to the singleton Blender layer
+const LAYER_KIND_POLYGON := 1  # N-vertex closed outline; one entry per Polygon layer
 
 # Active-layer index sentinel.
-const ACTIVE_LAYER_TRI := -1   # the Tri layer is the active layer; values >= 0 index into `polygons` for a Poly layer
+const ACTIVE_LAYER_BLENDER := -1   # the Blender layer is the active layer; values >= 0 index into `polygons` for a Polygon layer
 
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
@@ -47,6 +48,7 @@ const PREVIEW_TRI_E := 2
 const PREVIEW_CUT := 3
 const PREVIEW_PAINT := 4
 const PREVIEW_PAINT_AVG := 5
+const PREVIEW_SUBDIVIDE := 6
 
 const PREVIEW_TRI_DEFAULT_SIZE := 16.0
 const PREVIEW_TRI_MIN_SIZE := 4.0
@@ -94,25 +96,29 @@ var mirror_enabled: bool = false
 var mirror_axis_x: float = 64.0
 # Editor-side flat view of the resource's split tri/poly layers. Each
 # entry corresponds 1:1 with `current_polygons()[i]` and carries the
-# layer kind (LAYER_KIND_TRI / LAYER_KIND_POLY). Resolves the 3-vertex
+# layer kind (LAYER_KIND_BLENDER / LAYER_KIND_POLYGON). Resolves the 3-vertex
 # ambiguity (a Poly outline that happens to be a triangle vs a real Tri
 # triangle). Rebuilt from the resource on `set_resource` and
 # `notify_polygon_mutated`; `stage_polygons_change` splits this flat
-# view back into the resource's `tri_layer` / `poly_layers` on commit.
+# view back into the resource's `blender_layer` / `polygon_layers` on commit.
 var layer_kind: PackedByteArray = PackedByteArray()
 # Active layer the editor is currently focused on.
-#   ACTIVE_LAYER_TRI  → the Tri layer (the union of every Tri triangle).
+#   ACTIVE_LAYER_BLENDER  → the Blender layer (the union of every free-drawn triangle).
 #   >= 0              → index into `polygons` of the active Poly entry.
-var active_layer_index: int = ACTIVE_LAYER_TRI
+var active_layer_index: int = ACTIVE_LAYER_BLENDER
 # Derived from `active_layer_index`. Kept around so existing consumers
 # (canvas_view / main_screen / geometry_ops / preview_tools) that test
 # `is_triangle_bag()` keep working until later stages move them to layer
-# queries. `true` ⇔ active layer is the Tri layer.
+# queries. `true` ⇔ active layer is the Blender layer.
 var triangle_bag: bool = false
 var vertex_magnet_enabled: bool = true
+# When on, drag / nudge snap the FINAL vertex position to a grid multiple
+# rather than snapping the cursor delta. Lets a vertex at (1, 1) on
+# snap=4 land at (4, 4) instead of (5, 5).
+var absolute_snap_enabled: bool = false
 var recent_colors: Array[Color] = []  # most-recently-painted first, persisted to user://
 # Poly-mode toggle: when on, the canvas previews a "ghost vertex" at the
-# closest point on the active Poly layer's outline edges under the cursor,
+# closest point on the active Polygon layer's outline edges under the cursor,
 # and an LMB click on the ghost inserts that vertex. Session-only state.
 var poly_edge_insert_enabled: bool = false
 
@@ -124,10 +130,13 @@ var locked_verts: Dictionary = {}
 
 # Caches rebuilt on set_resource / notify_polygon_mutated.
 # Edges stored as flat pairs: edges[2*i], edges[2*i+1] are endpoints of edge i.
-# Edges with index in [0, inner_edge_start) are outline; [inner_edge_start, end) are inner.
+# `edge_is_outline[e]` is 1 iff edge e is on the boundary of at least one
+# layer (Blender triangle side, or Polygon-layer outline-loop segment); 0
+# iff it's only a triangulation diagonal of some Polygon layer. The "Show
+# inner edges" toggle gates rendering/hit-test of edges with the byte 0.
 # Faces stored as flat triples: faces[3*i .. 3*i+2] are vertex indices of face i.
 var edges: PackedInt32Array = PackedInt32Array()
-var inner_edge_start: int = 0
+var edge_is_outline: PackedByteArray = PackedByteArray()
 var faces: PackedInt32Array = PackedInt32Array()
 # Per-element provenance. `face_entry[f]` / `edge_entry[e]` is the
 # `polygons` entry index that produced the face / edge. -1 if a shared edge
@@ -209,19 +218,50 @@ func set_resource(art: Resource) -> void:
 	if edited_resource != null and edited_resource.changed.is_connected(_on_edited_resource_changed):
 		edited_resource.changed.disconnect(_on_edited_resource_changed)
 	edited_resource = art
-	if edited_resource != null:
-		edited_resource.changed.connect(_on_edited_resource_changed)
 	_reset_session_state_for_target_switch()
 	_sync_mirror_from_resource()
 	_sync_frame_size_from_resource()
 	_sync_locked_from_resource()
+	# Materialize legacy / hand-authored resources BEFORE wiring the
+	# `changed` signal: the materialization fires `emit_changed` so any
+	# PolyPlusInstance in the scene re-syncs, but we don't want that emit
+	# to bounce back into our own `_on_edited_resource_changed` with a
+	# half-initialized session.
+	_materialize_implicit_layer()
+	if edited_resource != null:
+		edited_resource.changed.connect(_on_edited_resource_changed)
 	# Active layer defaults to Tri on open; it's editor workflow state, not
 	# persisted on the art.
-	active_layer_index = ACTIVE_LAYER_TRI
+	active_layer_index = ACTIVE_LAYER_BLENDER
 	layer_kind = _derive_layer_kind_from_resource()
 	_refresh_triangle_bag_from_active_layer()
 	_rebuild_cache()
 	_emit_target_changed_hints()
+
+
+# Matches Polygon2D's runtime fallback: when `polygons` is empty the
+# engine renders `polygon` itself as one shape. Our editor cache reads
+# only the split blender_layer / polygon_layers, so a resource with vertices
+# but no layer entries (legacy or manually-authored .tres) would show
+# disconnected dots. Promote that polygon to a single Polygon layer on
+# load so the editor has a concrete entry to operate on. The user can
+# Save afterwards to persist the explicit layer.
+func _materialize_implicit_layer() -> void:
+	if edited_resource == null:
+		return
+	if not (edited_resource.blender_layer as Array).is_empty():
+		return
+	if not (edited_resource.polygon_layers as Array).is_empty():
+		return
+	var n: int = edited_resource.polygon.size()
+	if n < 3:
+		return
+	var entry := PackedInt32Array()
+	for i in n:
+		entry.push_back(i)
+	var layers: Array[PackedInt32Array] = [entry]
+	edited_resource.polygon_layers = layers
+	edited_resource.emit_changed()
 
 
 func _reset_session_state_for_target_switch() -> void:
@@ -282,16 +322,16 @@ func _derive_layer_kind_from_resource() -> PackedByteArray:
 	var out := PackedByteArray()
 	if edited_resource == null:
 		return out
-	for _t in edited_resource.tri_layer:
-		out.append(LAYER_KIND_TRI)
-	for _p in edited_resource.poly_layers:
-		out.append(LAYER_KIND_POLY)
+	for _t in edited_resource.blender_layer:
+		out.append(LAYER_KIND_BLENDER)
+	for _p in edited_resource.polygon_layers:
+		out.append(LAYER_KIND_POLYGON)
 	return out
 
 
 # ---- Read accessors ------------------------------------------------------
 # Every read on art data routes through these so callers don't need to
-# know the internal `tri_layer` / `poly_layers` split. Null target → empty
+# know the internal `blender_layer` / `polygon_layers` split. Null target → empty
 # arrays / a sensible default colour.
 
 func current_polygon() -> PackedVector2Array:
@@ -302,7 +342,7 @@ func current_polygon() -> PackedVector2Array:
 
 func current_polygons() -> Array:
 	# Flat `polygons`-style view — concatenation of the resource's
-	# tri_layer and poly_layers in that order, matching `layer_kind`.
+	# blender_layer and polygon_layers in that order, matching `layer_kind`.
 	if edited_resource != null:
 		return edited_resource.render_polygons()
 	return []
@@ -381,40 +421,44 @@ func stage_uv_change(ur: EditorUndoRedoManager, new_uv: PackedVector2Array, old_
 
 
 # Polygons + layer_kind staged together. Splits the flat editor view
-# (`new_polygons` + `new_kind`) into the resource's `tri_layer` (entries
-# tagged TRI) and `poly_layers` (entries tagged POLY) arrays and writes
+# (`new_polygons` + `new_kind`) into the resource's `blender_layer` (entries
+# tagged BLENDER) and `polygon_layers` (entries tagged POLYGON) arrays and writes
 # the resource properties directly.
 func stage_polygons_change(ur: EditorUndoRedoManager,
 		new_polygons: Array, _old_polygons: Array,
 		new_kind: PackedByteArray, _old_kind: PackedByteArray) -> void:
 	if edited_resource == null:
 		return
-	var new_tri: Array = []
-	var new_poly: Array = []
+	# Typed locals are required: EditorUndoRedoManager.add_do_property() calls
+	# Object.set() under the hood, and Godot 4 refuses to assign an untyped
+	# Array to an Array[PackedInt32Array] property — silently, so the blender_layer
+	# / polygon_layers writes vanish and the canvas has no faces to render.
+	var new_tri: Array[PackedInt32Array] = []
+	var new_poly: Array[PackedInt32Array] = []
 	for i in new_polygons.size():
 		var entry: Variant = new_polygons[i]
 		if not (entry is PackedInt32Array):
 			continue
-		var k: int = LAYER_KIND_TRI if i >= new_kind.size() else new_kind[i]
-		if k == LAYER_KIND_TRI:
+		var k: int = LAYER_KIND_BLENDER if i >= new_kind.size() else new_kind[i]
+		if k == LAYER_KIND_BLENDER:
 			new_tri.append(entry)
 		else:
 			new_poly.append(entry)
-	var old_tri: Array = edited_resource.tri_layer.duplicate(true)
-	var old_poly: Array = edited_resource.poly_layers.duplicate(true)
-	ur.add_do_property(edited_resource, "tri_layer", new_tri)
-	ur.add_undo_property(edited_resource, "tri_layer", old_tri)
-	ur.add_do_property(edited_resource, "poly_layers", new_poly)
-	ur.add_undo_property(edited_resource, "poly_layers", old_poly)
+	var old_tri: Array[PackedInt32Array] = edited_resource.blender_layer.duplicate(true)
+	var old_poly: Array[PackedInt32Array] = edited_resource.polygon_layers.duplicate(true)
+	ur.add_do_property(edited_resource, "blender_layer", new_tri)
+	ur.add_undo_property(edited_resource, "blender_layer", old_tri)
+	ur.add_do_property(edited_resource, "polygon_layers", new_poly)
+	ur.add_undo_property(edited_resource, "polygon_layers", old_poly)
 	ur.add_do_method(edited_resource, "emit_changed")
 	ur.add_undo_method(edited_resource, "emit_changed")
 
 
 func _refresh_triangle_bag_from_active_layer() -> void:
 	# Backward-compat shim. Most consumers still call `is_triangle_bag()`;
-	# until they migrate to layer queries, "the active layer is the Tri layer"
+	# until they migrate to layer queries, "the active layer is the Blender layer"
 	# is treated as "Triangle Bag mode is on."
-	triangle_bag = active_layer_index == ACTIVE_LAYER_TRI
+	triangle_bag = active_layer_index == ACTIVE_LAYER_BLENDER
 
 
 func set_mirror_enabled(enabled: bool) -> void:
@@ -484,6 +528,9 @@ func set_preview_mode(mode: int) -> void:
 	# Auto-switch to face mode for triangle previews (paint previews work in any mode).
 	if is_triangle_preview and edit_mode != MODE_FACE:
 		set_edit_mode(MODE_FACE)
+	# Subdivide is per-edge — only meaningful in EDGE mode.
+	if mode == PREVIEW_SUBDIVIDE and edit_mode != MODE_EDGE:
+		set_edit_mode(MODE_EDGE)
 	preview_mode = mode
 	state_changed.emit(HINT_PREVIEW)
 	state_changed.emit(HINT_SELECTION)
@@ -530,13 +577,13 @@ func _apply_active_layer_state(new_index: int) -> void:
 
 # ---- Layer creation -----------------------------------------------------
 
-# Append a fresh Poly layer to the node and activate it. The new layer
+# Append a fresh Polygon layer to the node and activate it. The new layer
 # starts as a small equilateral starter triangle at the frame's centre so
 # the user has something visible to drag/edit; without that the layer
 # would be a zero-vertex shape with no canvas affordance to populate it.
 # One undo step covers the polygon expansion, the polygons append, the
 # layer_kind append, and the active-layer switch.
-func add_poly_layer() -> void:
+func add_polygon_layer() -> void:
 	if not has_target():
 		return
 	var old_polygon: PackedVector2Array = current_polygon()
@@ -564,7 +611,7 @@ func add_poly_layer() -> void:
 	new_polygons.append(entry)
 
 	var new_kind: PackedByteArray = old_kind.duplicate()
-	new_kind.append(LAYER_KIND_POLY)
+	new_kind.append(LAYER_KIND_POLYGON)
 	var new_active: int = new_polygons.size() - 1
 
 	var ur := undo_redo
@@ -576,7 +623,7 @@ func add_poly_layer() -> void:
 	ur.commit_action()
 
 
-# Called from do/undo of add_poly_layer (and future layer mutators) so the
+# Called from do/undo of add_polygon_layer (and future layer mutators) so the
 # session keeps its layer_kind cache and active-layer pointer in lockstep
 # with what's persisted on the node.
 func _apply_layer_arrays_state(new_kind: PackedByteArray, new_active: int) -> void:
@@ -637,13 +684,13 @@ func layers_for_vertex(v: int) -> Array[int]:
 
 # Maps a `polygons` entry index to the layer index the canvas uses for the
 # active-layer switch — i.e. the same value to pass to `set_active_layer`.
-# 3-vertex entries tagged as TRI collapse to ACTIVE_LAYER_TRI; Poly entries
+# 3-vertex entries tagged as BLENDER collapse to ACTIVE_LAYER_BLENDER; Polygon entries
 # return their own polys index.
 func entry_to_layer_index(entry_idx: int) -> int:
 	if entry_idx < 0 or entry_idx >= layer_kind.size():
-		return ACTIVE_LAYER_TRI
-	if layer_kind[entry_idx] == LAYER_KIND_TRI:
-		return ACTIVE_LAYER_TRI
+		return ACTIVE_LAYER_BLENDER
+	if layer_kind[entry_idx] == LAYER_KIND_BLENDER:
+		return ACTIVE_LAYER_BLENDER
 	return entry_idx
 
 
@@ -658,11 +705,11 @@ func current_layer_verts() -> PackedInt32Array:
 		return out
 	var polys: Array = current_polygons()
 	var seen: Dictionary = {}
-	if active_layer_index == ACTIVE_LAYER_TRI:
+	if active_layer_index == ACTIVE_LAYER_BLENDER:
 		for entry_idx in polys.size():
 			if entry_idx >= layer_kind.size():
 				continue
-			if layer_kind[entry_idx] != LAYER_KIND_TRI:
+			if layer_kind[entry_idx] != LAYER_KIND_BLENDER:
 				continue
 			var entry: Variant = polys[entry_idx]
 			if not (entry is PackedInt32Array):
@@ -688,11 +735,11 @@ func is_vertex_in_active_layer(v: int) -> bool:
 	if not has_target():
 		return false
 	var polys: Array = current_polygons()
-	if active_layer_index == ACTIVE_LAYER_TRI:
+	if active_layer_index == ACTIVE_LAYER_BLENDER:
 		for entry_idx in polys.size():
 			if entry_idx >= layer_kind.size():
 				continue
-			if layer_kind[entry_idx] != LAYER_KIND_TRI:
+			if layer_kind[entry_idx] != LAYER_KIND_BLENDER:
 				continue
 			var entry: Variant = polys[entry_idx]
 			if entry is PackedInt32Array and (entry as PackedInt32Array).has(v):
@@ -728,18 +775,6 @@ func set_show_inner_edges(enabled: bool) -> void:
 		return
 	show_inner_edges = enabled
 	state_changed.emit(HINT_INNER_EDGES)
-	# Inner edges going off may invalidate selections of those edges; drop them.
-	if not enabled and edit_mode == MODE_EDGE:
-		var dropped := false
-		var to_keep := PackedInt32Array()
-		for e in selected_edges:
-			if e < inner_edge_start:
-				to_keep.push_back(e)
-			else:
-				dropped = true
-		if dropped:
-			selected_edges = to_keep  # already sorted (iterated in ascending order)
-	state_changed.emit(HINT_SELECTION)
 
 
 func set_frame_size(size: int) -> void:
@@ -781,13 +816,20 @@ func set_poly_edge_insert_enabled(enabled: bool) -> void:
 	state_changed.emit(HINT_POLY_EDGE_INSERT)
 
 
+func set_absolute_snap_enabled(enabled: bool) -> void:
+	if absolute_snap_enabled == enabled:
+		return
+	absolute_snap_enabled = enabled
+	state_changed.emit(HINT_ABSOLUTE_SNAP)
+
+
 # ---- Poly-layer outline mutators ----------------------------------------
 
-# Insert a new vertex on the active Poly layer's outline at world position
+# Insert a new vertex on the active Polygon layer's outline at world position
 # `world_pos`. The new vertex is spliced between `outline_idx_a` and
 # `outline_idx_b` in the layer's outline list (which are the *outline*
 # positions, not the global vertex indices). One undo step.
-# Returns true on success, false otherwise (no active Poly layer, or the
+# Returns true on success, false otherwise (no active Polygon layer, or the
 # outline positions are out of range).
 func insert_vertex_on_poly_edge(world_pos: Vector2, outline_idx_a: int) -> bool:
 	if not has_target():
@@ -796,7 +838,7 @@ func insert_vertex_on_poly_edge(world_pos: Vector2, outline_idx_a: int) -> bool:
 		return false
 	if active_layer_index >= layer_kind.size():
 		return false
-	if layer_kind[active_layer_index] != LAYER_KIND_POLY:
+	if layer_kind[active_layer_index] != LAYER_KIND_POLYGON:
 		return false
 	var polys: Array = current_polygons()
 	if active_layer_index >= polys.size():
@@ -849,10 +891,10 @@ func insert_vertex_on_poly_edge(world_pos: Vector2, outline_idx_a: int) -> bool:
 	return true
 
 
-# Remove `vertex_idx` from the active Poly layer's outline. Drops the vertex
+# Remove `vertex_idx` from the active Polygon layer's outline. Drops the vertex
 # from `polygon` only if no other entry references it (vertex-ownership
 # invariant should always hold, but we check defensively). Refuses if the
-# active Poly layer would shrink below 3 vertices. One undo step.
+# active Polygon layer would shrink below 3 vertices. One undo step.
 func remove_vertex_from_poly_layer(vertex_idx: int) -> bool:
 	if not has_target():
 		return false
@@ -860,7 +902,7 @@ func remove_vertex_from_poly_layer(vertex_idx: int) -> bool:
 		return false
 	if active_layer_index >= layer_kind.size():
 		return false
-	if layer_kind[active_layer_index] != LAYER_KIND_POLY:
+	if layer_kind[active_layer_index] != LAYER_KIND_POLYGON:
 		return false
 	var polys: Array = current_polygons()
 	if active_layer_index >= polys.size():
@@ -873,7 +915,7 @@ func remove_vertex_from_poly_layer(vertex_idx: int) -> bool:
 	if pos < 0:
 		return false
 	if outline.size() <= 3:
-		return false  # would degenerate the Poly layer
+		return false  # would degenerate the Polygon layer
 
 	var old_polygon: PackedVector2Array = current_polygon()
 	var old_polygons: Array = polys.duplicate(true)
@@ -1144,11 +1186,16 @@ func cycle_snap(forward: bool) -> void:
 # For each input vertex index, finds its mirror counterpart (the existing
 # vertex closest to the mirrored position, within tolerance). Returns a
 # dictionary {orig_idx: mirror_idx_or_-1}. Empty if mirror is disabled.
-func mirror_counterparts(indices: PackedInt32Array, tolerance: float = 1.0) -> Dictionary:
+# `reference_pts` lets callers pass a stable snapshot (e.g. the drag's
+# `original_pts`) so the lookup doesn't chase the live preview positions
+# that every drag tick is in the middle of overwriting. Defaults to the
+# current polygon for stateless callers (nudge, alt-nudge).
+func mirror_counterparts(indices: PackedInt32Array, tolerance: float = 1.0,
+		reference_pts: PackedVector2Array = PackedVector2Array()) -> Dictionary:
 	var out: Dictionary = {}
 	if not mirror_enabled or not has_target():
 		return out
-	var pts: PackedVector2Array = current_polygon()
+	var pts: PackedVector2Array = reference_pts if reference_pts.size() > 0 else current_polygon()
 	var n: int = pts.size()
 	for i in indices:
 		var idx: int = i
@@ -1186,8 +1233,8 @@ func notify_polygon_mutated() -> void:
 
 # Realigns the session's `layer_kind` array to the current flat polygons
 # view. Entries up to the smaller of the two sizes keep their tag; any
-# new tail entries are tagged by length. The resource's split tri_layer
-# / poly_layers is the source of truth, so this only refreshes the
+# new tail entries are tagged by length. The resource's split blender_layer
+# / polygon_layers is the source of truth, so this only refreshes the
 # session's flat shadow — no resource property is written here.
 func _sync_layer_kind_to_polygons() -> void:
 	if not has_target():
@@ -1200,7 +1247,7 @@ func _sync_layer_kind_to_polygons() -> void:
 		else:
 			var entry: Variant = polys[i]
 			var sz: int = (entry as PackedInt32Array).size() if entry is PackedInt32Array else 0
-			new_kind.append(LAYER_KIND_TRI if sz == 3 else LAYER_KIND_POLY)
+			new_kind.append(LAYER_KIND_BLENDER if sz == 3 else LAYER_KIND_POLYGON)
 	if new_kind != layer_kind:
 		layer_kind = new_kind
 
@@ -1212,7 +1259,7 @@ func _rebuild_cache() -> void:
 	faces = PackedInt32Array()
 	edge_entry = PackedInt32Array()
 	face_entry = PackedInt32Array()
-	inner_edge_start = 0
+	edge_is_outline = PackedByteArray()
 	if not has_target():
 		return
 	var pts: PackedVector2Array = current_polygon()
@@ -1235,11 +1282,11 @@ func _rebuild_cache() -> void:
 			continue
 		var arr := entry as PackedInt32Array
 		var sz: int = arr.size()
-		var kind: int = LAYER_KIND_TRI
+		var kind: int = LAYER_KIND_BLENDER
 		if entry_idx < layer_kind.size():
 			kind = layer_kind[entry_idx]
 
-		if kind == LAYER_KIND_TRI:
+		if kind == LAYER_KIND_BLENDER:
 			if sz != 3:
 				continue
 			var a: int = arr[0]
@@ -1249,10 +1296,11 @@ func _rebuild_cache() -> void:
 				continue
 			faces.push_back(a); faces.push_back(b); faces.push_back(c)
 			face_entry.push_back(entry_idx)
-			_add_edge_unique_with_entry(seen, a, b, entry_idx)
-			_add_edge_unique_with_entry(seen, b, c, entry_idx)
-			_add_edge_unique_with_entry(seen, c, a, entry_idx)
-		else:  # LAYER_KIND_POLY — N-vertex closed outline
+			# Each Blender triangle is its own shape; every side is an outline.
+			_add_edge_unique_with_entry(seen, a, b, entry_idx, true)
+			_add_edge_unique_with_entry(seen, b, c, entry_idx, true)
+			_add_edge_unique_with_entry(seen, c, a, entry_idx, true)
+		else:  # LAYER_KIND_POLYGON — N-vertex closed outline
 			if sz < 3:
 				continue
 			var all_ok: bool = true
@@ -1262,9 +1310,17 @@ func _rebuild_cache() -> void:
 					break
 			if not all_ok:
 				continue
-			# Outline edges (consecutive pairs, closing the loop).
+			# Outline-loop edges (consecutive pairs, closing the loop).
+			# Build a key-set first so the triangulation pass below can
+			# distinguish "this edge IS part of the outline" from "this edge
+			# is only a diagonal" — even if the triangulator happens to walk
+			# them in a different order than the outline-loop pass.
+			var outline_keys: Dictionary = {}
 			for i in sz:
-				_add_edge_unique_with_entry(seen, arr[i], arr[(i + 1) % sz], entry_idx)
+				var oa: int = arr[i]
+				var ob: int = arr[(i + 1) % sz]
+				outline_keys[_edge_key(oa, ob)] = true
+				_add_edge_unique_with_entry(seen, oa, ob, entry_idx, true)
 			# Triangulate the outline into face entries. `triangulate_polygon`
 			# returns indices into the sub-point array we pass; remap back to
 			# the global polygon's indices via `arr`.
@@ -1279,28 +1335,34 @@ func _rebuild_cache() -> void:
 				var tc: int = arr[sub_tri[k + 2]]
 				faces.push_back(ta); faces.push_back(tb); faces.push_back(tc)
 				face_entry.push_back(entry_idx)
-				_add_edge_unique_with_entry(seen, ta, tb, entry_idx)
-				_add_edge_unique_with_entry(seen, tb, tc, entry_idx)
-				_add_edge_unique_with_entry(seen, tc, ta, entry_idx)
+				# A triangulator-emitted edge is outline iff it coincides with
+				# a loop segment; otherwise it's a diagonal (inner).
+				_add_edge_unique_with_entry(seen, ta, tb, entry_idx, outline_keys.has(_edge_key(ta, tb)))
+				_add_edge_unique_with_entry(seen, tb, tc, entry_idx, outline_keys.has(_edge_key(tb, tc)))
+				_add_edge_unique_with_entry(seen, tc, ta, entry_idx, outline_keys.has(_edge_key(tc, ta)))
 				k += 3
 
-	# inner_edge_start has no clean global meaning under the multi-layer
-	# model (each Poly layer has its own outline/inner split). Stage 4 will
-	# wire the Inner Edges toggle to operate on the active layer only; for
-	# now keep it at 0 so the existing toggle is effectively neutralised.
-	inner_edge_start = 0
 
-
-func _add_edge_unique_with_entry(seen: Dictionary, a: int, b: int, entry_idx: int) -> void:
+func _add_edge_unique_with_entry(seen: Dictionary, a: int, b: int, entry_idx: int, is_outline: bool) -> void:
 	# Wraps `_add_edge_unique` but also records the owning polygons-entry
-	# index in `edge_entry` (parallel to the new pair appended to `edges`).
+	# index in `edge_entry` (parallel to the new pair appended to `edges`),
+	# and an outline/inner byte in `edge_is_outline`. On dedup, an existing
+	# inner edge is upgraded to outline if the new request flags it outline
+	# (e.g. a Polygon-layer loop edge that also appears as a diagonal in
+	# another layer's triangulation: outline wins).
 	var key := _edge_key(a, b)
 	if seen.has(key):
+		if is_outline:
+			var idx: int = seen[key]
+			if idx >= 0 and idx < edge_is_outline.size():
+				edge_is_outline[idx] = 1
 		return
-	seen[key] = true
+	var new_idx: int = edges.size() / 2
+	seen[key] = new_idx
 	edges.push_back(a)
 	edges.push_back(b)
 	edge_entry.push_back(entry_idx)
+	edge_is_outline.push_back(1 if is_outline else 0)
 
 
 func _add_edge_unique(seen: Dictionary, a: int, b: int) -> void:
@@ -1377,15 +1439,16 @@ func face_indices(f: int) -> Vector3i:
 
 
 func is_outline_edge(e: int) -> bool:
-	return e >= 0 and e < inner_edge_start
+	if e < 0 or e >= edge_is_outline.size():
+		return false
+	return edge_is_outline[e] != 0
 
 
 func supports_inner_edges() -> bool:
-	# Tri layer has no outline/inner distinction; the toggle only matters
-	# for the active Poly layer where inner = triangulation diagonals.
-	if not has_target():
-		return false
-	return not triangle_bag
+	# Global "Show edges" toggle: covers every layer edge regardless of
+	# kind (Blender triangle side or Polygon-layer segment, outline or
+	# diagonal). Available whenever the cache has any edges at all.
+	return has_target() and edges.size() > 0
 
 
 func current_selection() -> PackedInt32Array:

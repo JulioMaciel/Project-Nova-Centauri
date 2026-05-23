@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="PolyPlusArt" format=3 uid="uid://5pw7cnopex2h"]
+
+[ext_resource type="Script" uid="uid://7j65uy2qud8m" path="res://addons/polygon_2d_plus/nodes/poly_plus_art.gd" id="1_fm06u"]
+
+[resource]
+script = ExtResource("1_fm06u")
+polygon = PackedVector2Array(45, 20, 31.143593, 44, 58.856407, 44, 39, 73.666245, 57.475037, 105.66688, 20.524963, 105.66688, 58, 77)
+vertex_colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+uv = PackedVector2Array()
+blender_layer = Array[PackedInt32Array]([PackedInt32Array(0, 1, 2)])
+polygon_layers = Array[PackedInt32Array]([PackedInt32Array(3, 6, 4, 5)])
+locked_verts = PackedInt32Array()

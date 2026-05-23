@@ -73,7 +73,7 @@ static func delete_selected_vertices(session) -> bool:
 			remapped.push_back(remap[v])
 		if still_valid:
 			new_polys.append(remapped)
-			new_kind.append(old_kind[entry_idx] if entry_idx < old_kind.size() else session.LAYER_KIND_TRI)
+			new_kind.append(old_kind[entry_idx] if entry_idx < old_kind.size() else session.LAYER_KIND_BLENDER)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Delete Vertices")
@@ -87,6 +87,12 @@ static func delete_selected_vertices(session) -> bool:
 	session.clear_selection()
 	session.notify_polygon_mutated()
 	return true
+
+
+static func _snap(p: Vector2, step: float, absolute: bool) -> Vector2:
+	if not absolute or step <= 0.0:
+		return p
+	return Vector2(round(p.x / step) * step, round(p.y / step) * step)
 
 
 static func _apply_delta(session, delta: Vector2, action_name: String) -> bool:
@@ -105,14 +111,16 @@ static func _apply_delta(session, delta: Vector2, action_name: String) -> bool:
 	var counterparts: Dictionary = session.mirror_counterparts(indices)
 	var processed: Dictionary = {}
 	var mirror_delta := Vector2(-delta.x, delta.y)
+	var step: float = float(session.snap_step())
+	var absolute_snap: bool = session.absolute_snap_enabled
 	for i in sorted:
 		if processed.has(i):
 			continue
-		new_pts[i] = pts[i] + delta
+		new_pts[i] = _snap(pts[i] + delta, step, absolute_snap)
 		processed[i] = true
 		var m: int = int(counterparts.get(i, -1))
 		if m >= 0 and m != i and not processed.has(m):
-			new_pts[m] = pts[m] + mirror_delta
+			new_pts[m] = _snap(pts[m] + mirror_delta, step, absolute_snap)
 			processed[m] = true
 
 	if new_pts == pts:

@@ -44,7 +44,7 @@ static func remove_selected_faces(session) -> bool:
 		var entry_idx: int = session.layer_for_face(int(f))
 		if entry_idx < 0 or entry_idx >= polys_old.size():
 			continue
-		if entry_idx < old_kind.size() and old_kind[entry_idx] != session.LAYER_KIND_TRI:
+		if entry_idx < old_kind.size() and old_kind[entry_idx] != session.LAYER_KIND_BLENDER:
 			continue
 		entries_to_drop[entry_idx] = true
 	if entries_to_drop.is_empty():
@@ -63,7 +63,7 @@ static func remove_selected_faces(session) -> bool:
 			# Defensive: length-infer if the kind meta drifted.
 			var entry: Variant = polys_old[i]
 			var sz: int = (entry as PackedInt32Array).size() if entry is PackedInt32Array else 0
-			new_kind.append(session.LAYER_KIND_TRI if sz == 3 else session.LAYER_KIND_POLY)
+			new_kind.append(session.LAYER_KIND_BLENDER if sz == 3 else session.LAYER_KIND_POLYGON)
 
 	# Tri-only path: drop orphan vertices left behind by the removed
 	# triangles (matches the old behaviour for Triangle Bag nodes).
@@ -384,7 +384,7 @@ static func fill_triangle_from_edges(session) -> bool:
 	var polys_new: Array = polys_old.duplicate()
 	polys_new.append(PackedInt32Array([verts[0], verts[1], verts[2]]))
 	var new_kind: PackedByteArray = session.layer_kind.duplicate()
-	new_kind.append(session.LAYER_KIND_TRI)
+	new_kind.append(session.LAYER_KIND_BLENDER)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Fill Triangle from Edges")
@@ -408,7 +408,7 @@ static func fill_triangle_from_verts(session) -> bool:
 	var polys_new: Array = polys_old.duplicate()
 	polys_new.append(PackedInt32Array([verts[0], verts[1], verts[2]]))
 	var new_kind: PackedByteArray = session.layer_kind.duplicate()
-	new_kind.append(session.LAYER_KIND_TRI)
+	new_kind.append(session.LAYER_KIND_BLENDER)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	ur.create_action("PolyPlus: Fill Triangle from 3 Verts")
@@ -426,6 +426,68 @@ static func fill_triangle_from_verts(session) -> bool:
 # one new vertex to the triangle's 0..3 split patterns). For outline-mode
 # polygons only outline edges are valid — inner triangulation edges are
 # skipped.
+# Create-Edge (chord split): given exactly 2 selected vertices that both
+# belong to the active Polygon layer's outline and are NOT adjacent in it,
+# split the outline along the chord between them — replacing the active
+# entry with the half containing one arc, and appending a new Poly entry
+# for the other arc. Both halves share the two chord vertices (same
+# positions, same indices) so the chord edge belongs to both outlines.
+static func create_edge_chord_split(session) -> bool:
+	if not session.has_target():
+		return false
+	if session.edit_mode != session.MODE_VERTEX:
+		return false
+	var sel: PackedInt32Array = session.selected_vertices
+	if sel.size() != 2:
+		return false
+	var active: int = session.active_layer_index
+	if active < 0:
+		return false  # Blender layer has no outline to split
+	if active >= session.layer_kind.size() or session.layer_kind[active] != session.LAYER_KIND_POLYGON:
+		return false
+	var polys: Array = session.current_polygons()
+	if active >= polys.size():
+		return false
+	var entry: Variant = polys[active]
+	if not (entry is PackedInt32Array):
+		return false
+	var outline: PackedInt32Array = entry
+	var sz: int = outline.size()
+	if sz < 4:
+		return false  # smaller outlines can't be split into two ≥3-vert halves
+	var pos_a: int = outline.find(sel[0])
+	var pos_b: int = outline.find(sel[1])
+	if pos_a < 0 or pos_b < 0:
+		return false
+	# Adjacent endpoints already share an outline edge; chord-split is a no-op.
+	var gap: int = absi(pos_a - pos_b)
+	if gap == 1 or gap == sz - 1:
+		return false
+	var lo: int = mini(pos_a, pos_b)
+	var hi: int = maxi(pos_a, pos_b)
+	var arc_1 := PackedInt32Array()
+	for i in range(lo, hi + 1):
+		arc_1.push_back(outline[i])
+	var arc_2 := PackedInt32Array()
+	for i in range(hi, sz):
+		arc_2.push_back(outline[i])
+	for i in range(0, lo + 1):
+		arc_2.push_back(outline[i])
+
+	var new_polys: Array = polys.duplicate(true)
+	new_polys[active] = arc_1
+	new_polys.append(arc_2)
+	var new_kind: PackedByteArray = session.layer_kind.duplicate()
+	new_kind.append(session.LAYER_KIND_POLYGON)
+
+	var ur: EditorUndoRedoManager = session.undo_redo
+	ur.create_action("PolyPlus: Create Edge (Chord Split)")
+	session.stage_polygons_change(ur, new_polys, polys, new_kind, session.layer_kind)
+	ur.commit_action()
+	session.notify_polygon_mutated()
+	return true
+
+
 static func subdivide_selected_edges(session) -> bool:
 	if not session.has_target():
 		return false
@@ -434,7 +496,20 @@ static func subdivide_selected_edges(session) -> bool:
 	var sel: PackedInt32Array = session.selected_edges
 	if sel.is_empty():
 		return false
+	return _subdivide_edge_set(session, sel)
 
+
+# Cursor-mode counterpart: subdivide exactly one edge (the one under the
+# cursor) without touching the user's edge selection.
+static func subdivide_one_edge(session, edge_idx: int) -> bool:
+	if not session.has_target():
+		return false
+	if edge_idx < 0 or edge_idx >= session.edge_count():
+		return false
+	return _subdivide_edge_set(session, PackedInt32Array([edge_idx]))
+
+
+static func _subdivide_edge_set(session, sel: PackedInt32Array) -> bool:
 	var pts_old: PackedVector2Array = session.current_polygon()
 	var colors_old: PackedColorArray = session.current_vertex_colors()
 	var uvs_old: PackedVector2Array = session.current_uv()
@@ -539,7 +614,7 @@ static func _subdivide_triangle_bag(session, pts_old, colors_old, uvs_old, polys
 		var idx: int = new_kind.size()
 		var entry: Variant = new_polys[idx]
 		var sz: int = (entry as PackedInt32Array).size() if entry is PackedInt32Array else 0
-		new_kind.append(session.LAYER_KIND_TRI if sz == 3 else session.LAYER_KIND_POLY)
+		new_kind.append(session.LAYER_KIND_BLENDER if sz == 3 else session.LAYER_KIND_POLYGON)
 	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
 	session.notify_polygon_mutated()
@@ -660,7 +735,7 @@ static func test_seamless(session) -> bool:
 	# Tri entry. Length-infer the layer_kind tail to keep it aligned.
 	var new_kind: PackedByteArray = session.layer_kind.duplicate()
 	while new_kind.size() < new_polys.size():
-		new_kind.append(session.LAYER_KIND_TRI)
+		new_kind.append(session.LAYER_KIND_BLENDER)
 	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
 	session.notify_polygon_mutated()

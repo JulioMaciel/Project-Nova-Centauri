@@ -15,6 +15,7 @@ var _session: RefCounted = null
 
 func _enter_tree() -> void:
 	print("%s plugin enabled" % LOG_PREFIX)
+	_register_editor_settings()
 	_session = EditSession.new(get_undo_redo())
 	_session.shortcuts = ShortcutRegistry.new()
 
@@ -42,6 +43,56 @@ func _exit_tree() -> void:
 
 func _has_main_screen() -> bool:
 	return true
+
+
+# Register all user-themable element styles under Editor Settings →
+# polygon_2d_plus → (edges | vertices | faces). Godot's EditorSettings
+# UI handles the color pickers and float editors; the canvas subscribes
+# to `settings_changed` and repaints whenever the user changes a value.
+func _register_editor_settings() -> void:
+	var es := EditorInterface.get_editor_settings()
+	if es == null:
+		return
+
+	# Width hints share the same range/step so the UI stays consistent.
+	const WIDTH_HINT := "0.5,8.0,0.1"
+	const RADIUS_HINT := "1.0,12.0,0.25"
+
+	_register_color(es, "polygon_2d_plus/edges/color",         Color(0.0, 0.0, 0.0, 0.85))
+	_register_float(es, "polygon_2d_plus/edges/width",         1.0, WIDTH_HINT)
+	_register_color(es, "polygon_2d_plus/edges/hover_color",   Color(1.0, 0.55, 0.15, 1.0))
+	_register_float(es, "polygon_2d_plus/edges/hover_width",   4.0, WIDTH_HINT)
+	_register_color(es, "polygon_2d_plus/edges/select_color",  Color(0.3, 0.7, 1.0, 1.0))
+	_register_float(es, "polygon_2d_plus/edges/select_width",  5.0, WIDTH_HINT)
+
+	_register_color(es, "polygon_2d_plus/vertices/color",        Color(0.7, 0.85, 1.0, 0.75))
+	_register_color(es, "polygon_2d_plus/vertices/hover_color",  Color(1.0, 0.55, 0.15, 1.0))
+	_register_color(es, "polygon_2d_plus/vertices/select_color", Color(0.3, 0.7, 1.0, 1.0))
+	_register_float(es, "polygon_2d_plus/vertices/radius",       2.5, RADIUS_HINT)
+
+	_register_color(es, "polygon_2d_plus/faces/hover_color",  Color(1.0, 0.55, 0.15, 0.32))
+	_register_color(es, "polygon_2d_plus/faces/select_color", Color(0.3, 0.7, 1.0, 0.45))
+
+	_register_color(es, "polygon_2d_plus/layers/outline_color", Color(1.0, 0.4, 0.7, 1.0))
+	_register_float(es, "polygon_2d_plus/layers/outline_width", 1.5, WIDTH_HINT)
+
+
+func _register_color(es: EditorSettings, key: String, default: Color) -> void:
+	if not es.has_setting(key):
+		es.set_setting(key, default)
+	es.set_initial_value(key, default, false)
+
+
+func _register_float(es: EditorSettings, key: String, default: float, range_hint: String) -> void:
+	if not es.has_setting(key):
+		es.set_setting(key, default)
+	es.set_initial_value(key, default, false)
+	es.add_property_info({
+		"name": key,
+		"type": TYPE_FLOAT,
+		"hint": PROPERTY_HINT_RANGE,
+		"hint_string": range_hint,
+	})
 
 
 func _get_plugin_name() -> String:

@@ -18,6 +18,10 @@ func _init() -> void:
 	min_size = Vector2i(420, 360)
 	wrap_controls = true
 	close_requested.connect(_on_close_requested)
+	# Lose focus → user clicked outside → close. Skip while a capture is
+	# pending, since the focus loss might just be the user pressing the
+	# rebind key combo with focus briefly elsewhere.
+	focus_exited.connect(_on_focus_exited)
 
 
 func _ready() -> void:
@@ -168,20 +172,31 @@ func _on_close_requested() -> void:
 	hide()
 
 
-func _input(event: InputEvent) -> void:
-	if _capturing_action == "":
+func _on_focus_exited() -> void:
+	if _capturing_action != "":
 		return
+	_on_close_requested()
+
+
+func _input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
 		return
 	var key_event: InputEventKey = event as InputEventKey
 	if not key_event.pressed or key_event.echo:
 		return
-	# Esc cancels capture without changing the binding.
+	# Esc semantics:
+	#   - while capturing → cancel the capture (don't close the window)
+	#   - otherwise       → close the window
 	if key_event.keycode == KEY_ESCAPE:
-		var action := _capturing_action
-		_capturing_action = ""
-		_refresh_row(action)
+		if _capturing_action != "":
+			var action := _capturing_action
+			_capturing_action = ""
+			_refresh_row(action)
+		else:
+			_on_close_requested()
 		get_viewport().set_input_as_handled()
+		return
+	if _capturing_action == "":
 		return
 	# Ignore pure modifier presses; wait for the actual key.
 	if _is_modifier_key(key_event.keycode):

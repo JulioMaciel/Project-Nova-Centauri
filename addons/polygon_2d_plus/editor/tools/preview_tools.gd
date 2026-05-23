@@ -202,7 +202,7 @@ static func _commit_triangle_mutation(
 	# Preview tools always append Tri triangles; extend layer_kind to match.
 	var new_kind: PackedByteArray = session.layer_kind.duplicate()
 	while new_kind.size() < new_polys.size():
-		new_kind.append(session.LAYER_KIND_TRI)
+		new_kind.append(session.LAYER_KIND_BLENDER)
 	session.stage_polygons_change(ur, new_polys, old_polys, new_kind, session.layer_kind)
 	ur.commit_action()
 	session.notify_polygon_mutated()

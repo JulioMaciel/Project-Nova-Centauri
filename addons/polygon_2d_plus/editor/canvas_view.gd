@@ -23,6 +23,7 @@ const PREVIEW_TRI_E := 2
 const PREVIEW_CUT := 3
 const PREVIEW_PAINT := 4
 const PREVIEW_PAINT_AVG := 5
+const PREVIEW_SUBDIVIDE := 6
 
 const PREVIEW_GHOST_FILL := Color(0.3, 0.7, 1.0, 0.25)
 const PREVIEW_GHOST_OUTLINE := Color(0.3, 0.7, 1.0, 0.95)
@@ -43,22 +44,51 @@ const MAGNET_HIT_RADIUS_PX := 6.0
 const MAGNET_RING_COLOR := Color(1.0, 0.85, 0.2, 0.95)
 const MAGNET_RING_WIDTH := 2.0
 
-const OUTLINE_EDGE_COLOR := Color(1.0, 1.0, 1.0, 0.85)
-const OUTLINE_EDGE_WIDTH := 2.0
-const INNER_EDGE_COLOR := Color(0.0, 0.0, 0.0, 1.0)
-const INNER_EDGE_WIDTH := 2.0
-const SELECT_EDGE_WIDTH := 5.0
-const HOVER_EDGE_WIDTH := 4.0
+# User-customizable element styles. Defaults live here as constants and
+# are also written into Godot's EditorSettings (registered in plugin.gd)
+# so the editor UI exposes a color picker / range editor for each one.
+# Anything read through `_setting_*` falls back to the matching default
+# constant if the setting hasn't been registered yet (e.g. during the
+# very first frame after enabling the plugin).
+const SETTING_PREFIX := "polygon_2d_plus/"
 
-const VERTEX_DOT_COLOR := Color(0.7, 0.85, 1.0, 0.75)
+const KEY_EDGE_COLOR := SETTING_PREFIX + "edges/color"
+const KEY_EDGE_WIDTH := SETTING_PREFIX + "edges/width"
+const KEY_EDGE_HOVER_COLOR := SETTING_PREFIX + "edges/hover_color"
+const KEY_EDGE_HOVER_WIDTH := SETTING_PREFIX + "edges/hover_width"
+const KEY_EDGE_SELECT_COLOR := SETTING_PREFIX + "edges/select_color"
+const KEY_EDGE_SELECT_WIDTH := SETTING_PREFIX + "edges/select_width"
+const KEY_VERTEX_COLOR := SETTING_PREFIX + "vertices/color"
+const KEY_VERTEX_HOVER_COLOR := SETTING_PREFIX + "vertices/hover_color"
+const KEY_VERTEX_SELECT_COLOR := SETTING_PREFIX + "vertices/select_color"
+const KEY_VERTEX_RADIUS := SETTING_PREFIX + "vertices/radius"
+const KEY_FACE_HOVER_COLOR := SETTING_PREFIX + "faces/hover_color"
+const KEY_FACE_SELECT_COLOR := SETTING_PREFIX + "faces/select_color"
+const KEY_LAYER_OUTLINE_COLOR := SETTING_PREFIX + "layers/outline_color"
+const KEY_LAYER_OUTLINE_WIDTH := SETTING_PREFIX + "layers/outline_width"
+
+const EDGE_DEFAULT_COLOR := Color(0.0, 0.0, 0.0, 0.85)
+const EDGE_DEFAULT_WIDTH := 1.0
+const EDGE_HOVER_DEFAULT_COLOR := Color(1.0, 0.55, 0.15, 1.0)
+const EDGE_HOVER_DEFAULT_WIDTH := 4.0
+const EDGE_SELECT_DEFAULT_COLOR := Color(0.3, 0.7, 1.0, 1.0)
+const EDGE_SELECT_DEFAULT_WIDTH := 5.0
+const VERTEX_DEFAULT_COLOR := Color(0.7, 0.85, 1.0, 0.75)
+const VERTEX_HOVER_DEFAULT_COLOR := Color(1.0, 0.55, 0.15, 1.0)
+const VERTEX_SELECT_DEFAULT_COLOR := Color(0.3, 0.7, 1.0, 1.0)
+const VERTEX_DEFAULT_RADIUS := 2.5
+const FACE_HOVER_DEFAULT_COLOR := Color(1.0, 0.55, 0.15, 0.32)
+const FACE_SELECT_DEFAULT_COLOR := Color(0.3, 0.7, 1.0, 0.45)
+const LAYER_OUTLINE_DEFAULT_COLOR := Color(1.0, 0.4, 0.7, 1.0)
+const LAYER_OUTLINE_DEFAULT_WIDTH := 1.5
+
+const EDGE_NON_ACTIVE_ALPHA := 0.35
+
+# Locked-vertex tint stays a fixed constant; locking is not user-themed.
 const VERTEX_LOCKED_COLOR := Color(0.45, 0.45, 0.5, 0.95)
-const VERTEX_DOT_RADIUS := 2.5
-
-const FACE_HOVER_FILL := Color(1.0, 0.55, 0.15, 0.32)
-const FACE_SELECT_FILL := Color(0.3, 0.7, 1.0, 0.45)
-
-const SELECT_COLOR := Color(0.3, 0.7, 1.0, 1.0)
-const HOVER_COLOR := Color(1.0, 0.55, 0.15, 1.0)
+# Marquee selection rectangle uses the vertex-select default as its
+# "selection" accent so the marquee reads as a selection affordance.
+const MARQUEE_FILL_ALPHA := 0.15
 
 const VERTEX_HIT_RADIUS_PX := 10.0
 const EDGE_HIT_RADIUS_PX := 8.0
@@ -120,7 +150,7 @@ var _press_shift: bool = false
 
 # Poly-mode edge-insert ghost (Stage 5). Computed on hover when the toggle
 # is on and the active layer is a Poly entry; an LMB on the ghost inserts a
-# new vertex into the active Poly layer's outline.
+# new vertex into the active Polygon layer's outline.
 var _edge_insert_valid: bool = false
 var _edge_insert_world: Vector2 = Vector2.ZERO
 var _edge_insert_outline_idx: int = -1
@@ -149,6 +179,14 @@ func _ready() -> void:
 	_build_empty_overlay()
 	call_deferred("_recenter_view")
 	call_deferred("_refresh_empty_overlay")
+	# Repaint when the user edits any polygon_2d_plus/* color or width in EditorSettings.
+	var es := EditorInterface.get_editor_settings()
+	if es != null and not es.settings_changed.is_connected(_on_editor_settings_changed):
+		es.settings_changed.connect(_on_editor_settings_changed)
+
+
+func _on_editor_settings_changed() -> void:
+	queue_redraw()
 
 
 func _build_empty_overlay() -> void:
@@ -247,7 +285,7 @@ func _initialize_default_triangle() -> void:
 	ur.create_action("PolyPlus: Initialize Triangle")
 	_session.stage_polygon_change(ur, new_pts, old_pts)
 	if _session.triangle_bag:
-		var new_kind: PackedByteArray = PackedByteArray([_session.LAYER_KIND_TRI])
+		var new_kind: PackedByteArray = PackedByteArray([_session.LAYER_KIND_BLENDER])
 		_session.stage_polygons_change(ur, new_polys, old_polygons, new_kind, _session.layer_kind)
 	ur.commit_action()
 	_session.notify_polygon_mutated()
@@ -446,6 +484,7 @@ func _draw() -> void:
 	_draw_frame()
 	if _session != null and _session.has_target():
 		_draw_polygon_fill()
+		_draw_polygon_layer_outlines()
 		_draw_face_highlights()
 		_draw_edges()
 		_draw_vertices()
@@ -535,22 +574,70 @@ func _draw_polygon_fill() -> void:
 		draw_polygon(tri, tri_colors)
 
 
+# Per-Polygon-layer outline ring. Walks every LAYER_KIND_POLYGON entry and
+# strokes its closed outline as a single polyline, independent of edit mode
+# and of the "Show edges" toggle (which gates the per-edge render). Color
+# and width come from EditorSettings polygon_2d_plus/layers/outline_*.
+# Non-active Polygon layers render dimmed (alpha × EDGE_NON_ACTIVE_ALPHA),
+# matching the dimming applied to edges and vertices.
+func _draw_polygon_layer_outlines() -> void:
+	var pts: PackedVector2Array = _session.current_polygon()
+	if pts.is_empty():
+		return
+	var polys: Array = _session.current_polygons()
+	var kinds: PackedByteArray = _session.layer_kind
+	var active: int = _session.active_layer_index
+	var base_color: Color = _setting_color(KEY_LAYER_OUTLINE_COLOR, LAYER_OUTLINE_DEFAULT_COLOR)
+	var width: float = _setting_float(KEY_LAYER_OUTLINE_WIDTH, LAYER_OUTLINE_DEFAULT_WIDTH)
+	var dim_color := Color(base_color.r, base_color.g, base_color.b, base_color.a * EDGE_NON_ACTIVE_ALPHA)
+	for i in polys.size():
+		if i >= kinds.size() or kinds[i] != _session.LAYER_KIND_POLYGON:
+			continue
+		var outline: PackedInt32Array = polys[i]
+		var sz: int = outline.size()
+		if sz < 3:
+			continue
+		var loop := PackedVector2Array()
+		loop.resize(sz + 1)
+		for k in sz:
+			var vi: int = outline[k]
+			if vi < 0 or vi >= pts.size():
+				loop = PackedVector2Array()
+				break
+			loop[k] = _world_to_screen(pts[vi])
+		if loop.is_empty():
+			continue
+		loop[sz] = loop[0]
+		draw_polyline(loop, base_color if i == active else dim_color, width)
+
+
+func _setting_color(key: String, fallback: Color) -> Color:
+	var es := EditorInterface.get_editor_settings()
+	if es != null and es.has_setting(key):
+		return es.get_setting(key)
+	return fallback
+
+
+func _setting_float(key: String, fallback: float) -> float:
+	var es := EditorInterface.get_editor_settings()
+	if es != null and es.has_setting(key):
+		return float(es.get_setting(key))
+	return fallback
+
+
 func _draw_face_highlights() -> void:
 	if _session.edit_mode != MODE_FACE:
 		return
 	var pts: PackedVector2Array = _session.current_polygon()
 	var face_count: int = _session.face_count()
-	var active_layer: int = _session.active_layer_index
+	# Selection is intrinsically active-layer only (per-mode selections clear
+	# on layer switch). Hover previews any face under the cursor regardless
+	# of layer — clicking it switches the active layer and then selects it,
+	# so previewing the target across layers is the correct affordance.
 	for f in face_count:
 		var fi: Vector3i = _session.face_indices(f)
 		var is_sel: bool = _session.selected_faces.has(f)
 		var is_hov: bool = _session.hovered_face == f
-		var owner_layer: int = _session.entry_to_layer_index(_session.layer_for_face(f))
-		var on_active: bool = owner_layer == active_layer
-		# Selection / hover highlights only on active-layer faces (no
-		# affordance for selecting an inactive face without switching layer).
-		if not on_active:
-			continue
 		if not is_sel and not is_hov:
 			continue
 		var tri := PackedVector2Array([
@@ -558,45 +645,51 @@ func _draw_face_highlights() -> void:
 			_world_to_screen(pts[fi.y]),
 			_world_to_screen(pts[fi.z]),
 		])
-		var col := FACE_SELECT_FILL if is_sel else FACE_HOVER_FILL
-		# Use a flat-color polygon as a tinted overlay.
+		var col := _setting_color(KEY_FACE_SELECT_COLOR, FACE_SELECT_DEFAULT_COLOR) if is_sel else _setting_color(KEY_FACE_HOVER_COLOR, FACE_HOVER_DEFAULT_COLOR)
 		var fill_colors := PackedColorArray([col, col, col])
 		draw_polygon(tri, fill_colors)
 
 
 func _draw_edges() -> void:
-	# Edges are only relevant in edge mode. Outline edges always render here;
-	# inner edges render only when the user enabled the "Show inner edges" toggle.
-	# Triangle Bag nodes have no outline/inner distinction so all their edges render.
-	if _session.edit_mode != MODE_EDGE:
-		return
+	# Global "Show edges" toggle (the button still named "Show inner edges"
+	# for historical reasons, but it now gates every layer edge regardless
+	# of layer kind or outline/inner). Toggle on → every edge from every
+	# layer renders with the user's edge color + width. Toggle off → only
+	# selection / hover overlays render (edge mode only), so the user can
+	# still see what they've grabbed without canvas clutter.
 	var pts: PackedVector2Array = _session.current_polygon()
 	var edge_count: int = _session.edge_count()
-	var show_inner: bool = _session.show_inner_edges or not _session.supports_inner_edges()
-	var sel_edges: PackedInt32Array = _session.selected_edges
-	var hov_edge: int = _session.hovered_edge
+	if pts.is_empty() or edge_count == 0:
+		return
+	var show_edges: bool = _session.show_inner_edges
 	var active_layer: int = _session.active_layer_index
+	var edge_mode_active: bool = _session.edit_mode == MODE_EDGE
+	var sel_edges: PackedInt32Array = _session.selected_edges if edge_mode_active else PackedInt32Array()
+	var hov_edge: int = _session.hovered_edge if edge_mode_active else -1
+	var base_color: Color = _setting_color(KEY_EDGE_COLOR, EDGE_DEFAULT_COLOR)
+	var base_width: float = _setting_float(KEY_EDGE_WIDTH, EDGE_DEFAULT_WIDTH)
+	var hover_color: Color = _setting_color(KEY_EDGE_HOVER_COLOR, EDGE_HOVER_DEFAULT_COLOR)
+	var hover_width: float = _setting_float(KEY_EDGE_HOVER_WIDTH, EDGE_HOVER_DEFAULT_WIDTH)
+	var select_color: Color = _setting_color(KEY_EDGE_SELECT_COLOR, EDGE_SELECT_DEFAULT_COLOR)
+	var select_width: float = _setting_float(KEY_EDGE_SELECT_WIDTH, EDGE_SELECT_DEFAULT_WIDTH)
 
 	for e in edge_count:
-		var is_outline: bool = _session.is_outline_edge(e)
-		if not is_outline and not show_inner:
-			continue
 		var ep: Vector2i = _session.edge_endpoints(e)
 		var a := _world_to_screen(pts[ep.x])
 		var b := _world_to_screen(pts[ep.y])
-		var base_color := OUTLINE_EDGE_COLOR if is_outline else INNER_EDGE_COLOR
-		var base_width := OUTLINE_EDGE_WIDTH if is_outline else INNER_EDGE_WIDTH
-		# Dim edges belonging to non-active layers — visible (so they can be
-		# clicked to switch) but visually subordinate to the active layer.
 		var owner_layer: int = _session.entry_to_layer_index(_session.layer_for_edge(e))
 		var on_active: bool = owner_layer == active_layer
-		# Selected wins over hovered (selected is persistent state).
+		# Selection / hover overlays always render (so a grabbed edge stays
+		# visible even when the global show toggle is off). Hover previews
+		# any edge under the cursor — clicking a non-active edge switches
+		# the active layer and then selects it, so the preview must be
+		# visible across layers.
 		if sel_edges.has(e) and on_active:
-			draw_line(a, b, SELECT_COLOR, SELECT_EDGE_WIDTH)
-		elif hov_edge == e and on_active:
-			draw_line(a, b, HOVER_COLOR, base_width)
-		else:
-			var col := base_color if on_active else Color(base_color.r, base_color.g, base_color.b, base_color.a * 0.35)
+			draw_line(a, b, select_color, select_width)
+		elif hov_edge == e:
+			draw_line(a, b, hover_color, hover_width)
+		elif show_edges:
+			var col := base_color if on_active else Color(base_color.r, base_color.g, base_color.b, base_color.a * EDGE_NON_ACTIVE_ALPHA)
 			draw_line(a, b, col, base_width)
 
 
@@ -612,6 +705,10 @@ func _draw_vertices() -> void:
 	# sorted, so bsearch is O(log n) per check — cheaper than calling
 	# `is_vertex_in_active_layer` per vertex (which scans the polys array).
 	var active_verts: PackedInt32Array = _session.current_layer_verts()
+	var base_color: Color = _setting_color(KEY_VERTEX_COLOR, VERTEX_DEFAULT_COLOR)
+	var hover_color: Color = _setting_color(KEY_VERTEX_HOVER_COLOR, VERTEX_HOVER_DEFAULT_COLOR)
+	var select_color: Color = _setting_color(KEY_VERTEX_SELECT_COLOR, VERTEX_SELECT_DEFAULT_COLOR)
+	var base_radius: float = _setting_float(KEY_VERTEX_RADIUS, VERTEX_DEFAULT_RADIUS)
 	for i in pts.size():
 		var p := _world_to_screen(pts[i])
 		var is_sel: bool = selected.has(i)
@@ -626,14 +723,16 @@ func _draw_vertices() -> void:
 		if is_locked:
 			color = VERTEX_LOCKED_COLOR
 		elif is_sel and on_active:
-			color = SELECT_COLOR
+			color = select_color
 		else:
-			color = VERTEX_DOT_COLOR
+			color = base_color
 		if not on_active:
 			color = Color(color.r, color.g, color.b, color.a * 0.35)
-		var radius := VERTEX_DOT_RADIUS + (2.0 if (is_sel and on_active) else 0.0)
-		if is_hov and on_active:
-			draw_circle(p, radius + 3.0, HOVER_COLOR, false)
+		var radius := base_radius + (2.0 if (is_sel and on_active) else 0.0)
+		# Hover ring renders on any layer's vertex — clicking previews into
+		# a layer-switch + select, so the preview affordance is cross-layer.
+		if is_hov:
+			draw_circle(p, radius + 3.0, hover_color, false)
 		draw_circle(p, radius, color)
 		if is_locked:
 			# Tiny black inset to read clearly as "locked" even against a light fill.
@@ -663,6 +762,17 @@ func _draw_preview() -> void:
 				var b := _world_to_screen(line[1])
 				draw_line(a, b, PREVIEW_CUT_LINE_COLOR, PREVIEW_CUT_LINE_WIDTH)
 				draw_circle(b, 4.0, PREVIEW_CUT_LINE_COLOR)
+		PREVIEW_SUBDIVIDE:
+			if _preview_hit_edge < 0 or _preview_hit_edge >= _session.edge_count():
+				return
+			var ep: Vector2i = _session.edge_endpoints(_preview_hit_edge)
+			var pts: PackedVector2Array = _session.current_polygon()
+			if ep.x < 0 or ep.y < 0 or ep.x >= pts.size() or ep.y >= pts.size():
+				return
+			var mid_world: Vector2 = (pts[ep.x] + pts[ep.y]) * 0.5
+			var mid_screen: Vector2 = _world_to_screen(mid_world)
+			draw_circle(mid_screen, 5.5, Color(0, 0, 0, 0.85), false)
+			draw_circle(mid_screen, 5.0, PREVIEW_GHOST_OUTLINE)
 
 
 func _draw_ghost_triangle(world_pts: PackedVector2Array) -> void:
@@ -692,10 +802,20 @@ func _draw_marquee() -> void:
 	if not _marquee.is_dragging():
 		return
 	var r: Rect2 = _marquee.rect()
-	var fill := SELECT_COLOR
-	fill.a = 0.15
+	# Tint the marquee with the current mode's select color so the
+	# overlay matches the elements it will select.
+	var accent: Color
+	match _session.edit_mode if _session != null else MODE_VERTEX:
+		MODE_EDGE:
+			accent = _setting_color(KEY_EDGE_SELECT_COLOR, EDGE_SELECT_DEFAULT_COLOR)
+		MODE_FACE:
+			accent = _setting_color(KEY_FACE_SELECT_COLOR, FACE_SELECT_DEFAULT_COLOR)
+		_:
+			accent = _setting_color(KEY_VERTEX_SELECT_COLOR, VERTEX_SELECT_DEFAULT_COLOR)
+	var fill := accent
+	fill.a = MARQUEE_FILL_ALPHA
 	draw_rect(r, fill, true)
-	draw_rect(r, SELECT_COLOR, false, 1.0)
+	draw_rect(r, accent, false, 1.0)
 
 
 func _build_vertex_colors(n: int) -> PackedColorArray:
@@ -726,16 +846,16 @@ func _hit_test_vertex(screen_pos: Vector2) -> int:
 
 
 func _hit_test_edge(screen_pos: Vector2) -> int:
+	# Hit-testing is independent of the global show-edges toggle: edge mode
+	# users are actively reaching for edges, so they remain clickable even
+	# when the visual lines are hidden.
 	if _session == null or not _session.has_target():
 		return -1
 	var pts: PackedVector2Array = _session.current_polygon()
-	var show_inner: bool = _session.show_inner_edges or not _session.supports_inner_edges()
 	var best := -1
 	var best_dist := EDGE_HIT_RADIUS_PX
 	var ec: int = _session.edge_count()
 	for e in ec:
-		if not show_inner and not _session.is_outline_edge(e):
-			continue
 		var ep: Vector2i = _session.edge_endpoints(e)
 		var a := _world_to_screen(pts[ep.x])
 		var b := _world_to_screen(pts[ep.y])
@@ -807,11 +927,8 @@ func _marquee_hits() -> PackedInt32Array:
 				if rect.has_point(_world_to_screen(pts[i])):
 					hits.push_back(i)
 		MODE_EDGE:
-			var show_inner: bool = _session.show_inner_edges or not _session.supports_inner_edges()
 			var ec: int = _session.edge_count()
 			for e in ec:
-				if not show_inner and not _session.is_outline_edge(e):
-					continue
 				var ep: Vector2i = _session.edge_endpoints(e)
 				if rect.has_point(_world_to_screen(pts[ep.x])) and rect.has_point(_world_to_screen(pts[ep.y])):
 					hits.push_back(e)
@@ -861,7 +978,10 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 	var delta_screen: Vector2 = _drag_move.current_screen - _drag_move.press_screen
 	var delta_world: Vector2 = delta_screen / _view_zoom
 	var step: float = float(_session.snap_step())
-	if step > 0.0:
+	var absolute_snap: bool = _session.absolute_snap_enabled
+	# Absolute mode snaps the FINAL position per-vertex below, so leave the
+	# delta raw here; legacy mode snaps the delta to a multiple of step.
+	if step > 0.0 and not absolute_snap:
 		delta_world.x = round(delta_world.x / step) * step
 		delta_world.y = round(delta_world.y / step) * step
 	# Shift constrains the delta direction to the nearest 45° / cardinal angle.
@@ -913,21 +1033,29 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 	for i in indices:
 		sorted.append(i)
 	sorted.sort()
-	var counterparts: Dictionary = _session.mirror_counterparts(indices)
+	# Snapshot lookup: counterparts are paired to the at-drag-start positions,
+	# not the live preview that this tick is about to overwrite.
+	var counterparts: Dictionary = _session.mirror_counterparts(indices, 1.0, _drag_move.original_pts)
 	var processed: Dictionary = {}
 	var mirror_delta := Vector2(-delta_world.x, delta_world.y)
 	for i in sorted:
 		if processed.has(i):
 			continue
-		new_pts[i] = _drag_move.original_pts[i] + delta_world
+		new_pts[i] = _snap_to_grid_if_absolute(_drag_move.original_pts[i] + delta_world, step, absolute_snap)
 		processed[i] = true
 		var m: int = int(counterparts.get(i, -1))
 		if m >= 0 and m != i and not processed.has(m):
-			new_pts[m] = _drag_move.original_pts[m] + mirror_delta
+			new_pts[m] = _snap_to_grid_if_absolute(_drag_move.original_pts[m] + mirror_delta, step, absolute_snap)
 			processed[m] = true
 
 	_session.write_polygon_preview(new_pts)
 	queue_redraw()
+
+
+static func _snap_to_grid_if_absolute(p: Vector2, step: float, absolute: bool) -> Vector2:
+	if not absolute or step <= 0.0:
+		return p
+	return Vector2(round(p.x / step) * step, round(p.y / step) * step)
 
 
 func _commit_drag_move() -> void:
@@ -1093,13 +1221,13 @@ func _on_lmb_press(pos: Vector2, shift: bool) -> void:
 	queue_redraw()
 
 
-# Resolves which active-layer-index (ACTIVE_LAYER_TRI / >=0 Poly entry index)
+# Resolves which active-layer-index (ACTIVE_LAYER_BLENDER / >=0 Polygon entry index)
 # owns the element returned by `_hit_test_for_mode`. Defaults to whichever
 # layer is currently active so a no-op switch is the safe fallback when the
 # cache provenance can't be resolved.
 func _layer_index_for_hit(hit_idx: int) -> int:
 	if _session == null:
-		return EditSession.ACTIVE_LAYER_TRI
+		return EditSession.ACTIVE_LAYER_BLENDER
 	var entry_idx: int = -1
 	match _session.edit_mode:
 		MODE_VERTEX:
@@ -1135,7 +1263,7 @@ func _filter_to_active_layer(indices: PackedInt32Array) -> PackedInt32Array:
 # layer to `screen_pos`, within EDGE_INSERT_HIT_RADIUS_PX. Stores the
 # resulting world point and outline-position in `_edge_insert_*` fields.
 # No-op (and clears the ghost) when the toggle is off, the active layer
-# isn't a Poly layer, or no edge is in range.
+# isn't a Polygon layer, or no edge is in range.
 func _update_edge_insert_ghost(screen_pos: Vector2) -> void:
 	_edge_insert_valid = false
 	if _session == null or not _session.has_target():
@@ -1198,14 +1326,14 @@ func _draw_edge_insert_ghost() -> void:
 	draw_circle(p, GHOST_RADIUS, GHOST_COLOR)
 
 
-# RMB on a hovered vertex of the active Poly layer removes that vertex.
+# RMB on a hovered vertex of the active Polygon layer removes that vertex.
 # Returns true if the press was consumed (so the dispatch shouldn't fall
 # through to other RMB behaviors).
 func _try_rmb_delete_vertex(screen_pos: Vector2) -> bool:
 	if _session == null or not _session.has_target():
 		return false
 	if _session.active_layer_index < 0:
-		return false  # Tri layer — RMB delete is Poly-only by design
+		return false  # Blender layer — RMB delete is Polygon-only by design
 	var hit_v: int = _hit_test_vertex(screen_pos)
 	if hit_v < 0:
 		return false
@@ -1291,7 +1419,7 @@ func _handle_mouse_motion(event: InputEventMouseMotion) -> void:
 	# Plain hover — update mode-appropriate hover state.
 	_update_hover(event.position)
 	# Refresh the edge-insert ghost (no-op when the toggle is off or no
-	# Poly layer is active). Queue a redraw whenever validity flips so the
+	# Polygon layer is active). Queue a redraw whenever validity flips so the
 	# ghost circle appears / disappears smoothly under the cursor.
 	var was_valid: bool = _edge_insert_valid
 	_update_edge_insert_ghost(event.position)
@@ -1433,6 +1561,12 @@ func _update_preview(screen_pos: Vector2) -> void:
 			# Paint previews piggy-back on the regular hover highlight; no ghost.
 			_update_hover(screen_pos)
 			_preview_valid = true
+		PREVIEW_SUBDIVIDE:
+			# Subdivide ghost lives on the edge midpoint of whichever edge the
+			# cursor is closest to. `_preview_hit_edge` carries the index so
+			# `_commit_preview` can invoke the op without re-hit-testing.
+			_preview_hit_edge = _hit_test_edge(screen_pos)
+			_preview_valid = _preview_hit_edge >= 0
 
 
 func _mmb_instant_paint(screen_pos: Vector2) -> void:
@@ -1553,6 +1687,8 @@ func _commit_preview() -> void:
 		PREVIEW_PAINT_AVG:
 			var hit_a: int = _hit_test_for_mode(_last_mouse_screen)
 			PaintTools.paint_avg_at_hit(_session, hit_a)
+		PREVIEW_SUBDIVIDE:
+			GeometryOps.subdivide_one_edge(_session, _preview_hit_edge)
 	# After commit, edge/face indices are stale — invalidate so we recompute on next motion.
 	_preview_hit_edge = -1
 	_preview_hit_face = -1
