@@ -105,6 +105,8 @@ const ZOOM_STEP := 1.25
 # connects and routes the request to its toolbar-button handler so the
 # shortcut and the button stay in sync.
 signal host_action_requested(action: String)
+signal cursor_world_changed(world: Vector2)
+signal zoom_changed(zoom: float)
 
 var _session: RefCounted = null
 var _pickers: RefCounted = null  # CanvasPickers
@@ -353,6 +355,7 @@ func _recenter_view() -> void:
 	var frame: float = float(_session.frame_size) if _session != null else 128.0
 	_view.recenter(size, frame)
 	_save_view_state()
+	zoom_changed.emit(_view.zoom)
 	queue_redraw()
 
 
@@ -365,6 +368,7 @@ func _zoom_to_fit() -> void:
 		_recenter_view()
 		return
 	_save_view_state()
+	zoom_changed.emit(_view.zoom)
 	queue_redraw()
 
 
@@ -1057,12 +1061,14 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 	if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
 		_view.zoom_at(event.position, ZOOM_STEP)
 		_save_view_state()
+		zoom_changed.emit(_view.zoom)
 		queue_redraw()
 		accept_event()
 		return
 	if event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
 		_view.zoom_at(event.position, 1.0 / ZOOM_STEP)
 		_save_view_state()
+		zoom_changed.emit(_view.zoom)
 		queue_redraw()
 		accept_event()
 		return
@@ -1280,6 +1286,8 @@ func _on_lmb_release(pos: Vector2) -> void:
 
 
 func _handle_mouse_motion(event: InputEventMouseMotion) -> void:
+	_last_mouse_screen = event.position
+	cursor_world_changed.emit(_view.screen_to_world(event.position))
 	if _space_panning:
 		_view.pan_from(_pan_start_offset, event.position - _space_pan_press_pos)
 		queue_redraw()
