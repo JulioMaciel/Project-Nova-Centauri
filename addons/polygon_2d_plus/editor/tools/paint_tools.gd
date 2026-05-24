@@ -6,16 +6,16 @@ extends RefCounted
 # `_try_paint_at`, `_try_paint_avg_at`, `_resolve_paint_target`.
 
 
-# Resolve which vertex indices to paint. If there's a selection in the current
-# mode, use the implied vertex set of that selection. Otherwise, fall back to
-# the implied vertex set of the hit element under the cursor.
+# Resolve which vertex indices a paint click should affect. Paint always
+# operates on the element directly under the cursor, regardless of the
+# current selection or the active layer — clicking a polygon-layer face
+# paints that face's three verts whether or not the polygon layer is
+# active, and whether or not a different element is selected.
 static func resolve_paint_target(session, hit_index: int) -> PackedInt32Array:
-	if session.has_selection():
-		return session.implied_vertex_set()
-	return _implied_vertex_set_for_hit(session, hit_index)
+	return implied_vertex_set_for_hit(session, hit_index)
 
 
-static func _implied_vertex_set_for_hit(session, hit_index: int) -> PackedInt32Array:
+static func implied_vertex_set_for_hit(session, hit_index: int) -> PackedInt32Array:
 	var out := PackedInt32Array()
 	if hit_index < 0:
 		return out
@@ -43,17 +43,6 @@ static func _implied_vertex_set_for_hit(session, hit_index: int) -> PackedInt32A
 static func paint_vertices(session, indices: PackedInt32Array, color: Color) -> bool:
 	if not session.has_target() or indices.is_empty():
 		return false
-	# Gate to the active layer: paint only affects verts owned by the
-	# currently focused layer. Without this, a paint commit in vertex mode
-	# (with a stale cross-layer selection) could repaint verts on other
-	# layers behind the user's back.
-	var filtered := PackedInt32Array()
-	for i in indices:
-		if session.is_vertex_in_active_layer(i):
-			filtered.push_back(i)
-	if filtered.is_empty():
-		return false
-	indices = filtered
 	var n: int = session.current_polygon().size()
 	var old_colors: PackedColorArray = session.current_vertex_colors()
 	var default_color: Color = session.current_default_color()

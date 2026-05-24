@@ -232,6 +232,8 @@ func _on_session_state_changed(hint: StringName) -> void:
 			queue_redraw()
 			_refresh_empty_overlay()
 			_hit_tester.invalidate()
+		&"test_seamless":
+			queue_redraw()
 
 
 func _on_node_changed() -> void:
@@ -290,7 +292,7 @@ func _on_inner_edges_changed(_enabled: bool) -> void:
 	queue_redraw()
 
 
-func _on_preview_changed(_mode: int) -> void:
+func _on_preview_changed(mode: int) -> void:
 	# Cancel any in-flight LMB / drag / marquee when preview mode changes.
 	_press_active = false
 	_pressed_index = -1
@@ -302,6 +304,10 @@ func _on_preview_changed(_mode: int) -> void:
 	_preview_hit_edge = -1
 	_preview_hit_face = -1
 	_preview_valid = false
+	# Swap the canvas cursor to a crosshair while a click-driven preview tool
+	# is armed (Paint, Paint Avg, Subdivide, Tri, Stitch, Cut) so the user has
+	# visual feedback that LMB will commit a tool action instead of selecting.
+	mouse_default_cursor_shape = Control.CURSOR_CROSS if mode != PREVIEW_NONE else Control.CURSOR_ARROW
 	queue_redraw()
 
 
@@ -336,6 +342,8 @@ func _draw() -> void:
 	_draw_axes()
 	_draw_frame()
 	if _session != null and _session.has_target():
+		if _session.test_seamless_enabled:
+			_draw_seamless_ghosts()
 		_draw_polygon_fill()
 		_draw_polygon_layer_outlines()
 		_draw_face_highlights()
@@ -407,8 +415,14 @@ func _draw_frame() -> void:
 
 
 func _draw_polygon_fill() -> void:
-	# Render the polygon fill the same way Godot's Polygon2D itself would —
-	# triangulated, with per-vertex colors.
+	_draw_polygon_fill_at(Vector2.ZERO)
+
+
+# Draws the polygon fill the same way Godot's Polygon2D itself would —
+# triangulated, with per-vertex colors. `world_offset` shifts every triangle
+# by that many world units (used by the seamless preview to place ghost
+# tiles around the central frame).
+func _draw_polygon_fill_at(world_offset: Vector2) -> void:
 	var pts: PackedVector2Array = _session.current_polygon()
 	if pts.size() < 3:
 		return
@@ -419,12 +433,29 @@ func _draw_polygon_fill() -> void:
 		if fi.x < 0 or fi.y < 0 or fi.z < 0:
 			continue
 		var tri := PackedVector2Array([
-			_view.world_to_screen(pts[fi.x]),
-			_view.world_to_screen(pts[fi.y]),
-			_view.world_to_screen(pts[fi.z]),
+			_view.world_to_screen(pts[fi.x] + world_offset),
+			_view.world_to_screen(pts[fi.y] + world_offset),
+			_view.world_to_screen(pts[fi.z] + world_offset),
 		])
 		var tri_colors := PackedColorArray([colors[fi.x], colors[fi.y], colors[fi.z]])
 		draw_polygon(tri, tri_colors)
+
+
+# Ghost preview of the composited art replicated into the 8 tiles surrounding
+# the central frame, so the user can judge tileability live without mutating
+# the resource. Read-only: no hit-testing, no editor decorations — just the
+# fill at full opacity. The central tile stays visually primary because it's
+# the only one with the pink frame, axis line, vertex dots, and edges drawn
+# over the fill.
+func _draw_seamless_ghosts() -> void:
+	var frame: float = float(_session.frame_size)
+	if frame <= 0.0:
+		return
+	for dy in [-1, 0, 1]:
+		for dx in [-1, 0, 1]:
+			if dx == 0 and dy == 0:
+				continue
+			_draw_polygon_fill_at(Vector2(float(dx) * frame, float(dy) * frame))
 
 
 # Per-Polygon-layer outline ring. Walks every LAYER_KIND_POLYGON entry and
@@ -451,16 +482,15 @@ func _draw_polygon_layer_outlines() -> void:
 		if sz < 3:
 			continue
 		var loop := PackedVector2Array()
-		loop.resize(sz + 1)
 		for k in sz:
 			var vi: int = outline[k]
 			if vi < 0 or vi >= pts.size():
-				loop = PackedVector2Array()
+				loop.clear()
 				break
-			loop[k] = _view.world_to_screen(pts[vi])
+			loop.push_back(_view.world_to_screen(pts[vi]))
 		if loop.is_empty():
 			continue
-		loop[sz] = loop[0]
+		loop.push_back(loop[0])
 		draw_polyline(loop, base_color if i == active else dim_color, width)
 
 

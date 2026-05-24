@@ -48,6 +48,7 @@ var _row_tri_only: Array[Control] = []
 var _row_poly_only: Array[Control] = []
 var _action_extra_widgets: Array[Control] = []  # row-1 widgets that only make sense with a loaded node
 var _mirror_mode_button: Button = null
+var _test_seamless_button: Button = null
 var _blender_layer_button: Button = null
 var _new_polygon_button: Button = null
 var _edge_insert_button: Button = null
@@ -128,6 +129,7 @@ func _build_toolbar() -> void:
 	_row_poly_only = builder.row_poly_only
 	_action_extra_widgets = builder.action_extra_widgets
 	_mirror_mode_button = builder.mirror_mode_button
+	_test_seamless_button = builder.test_seamless_button
 	_blender_layer_button = builder.blender_layer_button
 	_new_polygon_button = builder.new_polygon_button
 	_edge_insert_button = builder.edge_insert_button
@@ -206,6 +208,7 @@ func _wire_session() -> void:
 	_on_session_vertex_magnet_changed(_session.vertex_magnet_enabled)
 	_refresh_swatches()
 	_on_session_edge_insert_changed(_session.poly_edge_insert_enabled)
+	_on_session_test_seamless_changed(_session.test_seamless_enabled)
 
 
 func _on_session_state_changed(hint: StringName) -> void:
@@ -238,6 +241,8 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_refresh_swatches()
 		&"poly_edge_insert":
 			_on_session_edge_insert_changed(_session.poly_edge_insert_enabled)
+		&"test_seamless":
+			_on_session_test_seamless_changed(_session.test_seamless_enabled)
 		&"polygon_mutated":
 			_on_polygon_mutated()
 
@@ -434,9 +439,14 @@ func _on_triangle_cut_pressed() -> void:
 		GeometryOps.triangle_cut(_session)
 
 
-func _on_test_seamless_pressed() -> void:
+func _on_test_seamless_toggled(pressed: bool) -> void:
 	if _session != null:
-		GeometryOps.test_seamless(_session)
+		_session.set_test_seamless_enabled(pressed)
+
+
+func _on_session_test_seamless_changed(enabled: bool) -> void:
+	if _test_seamless_button != null:
+		_test_seamless_button.set_pressed_no_signal(enabled)
 
 
 func _on_subdivide_pressed() -> void:

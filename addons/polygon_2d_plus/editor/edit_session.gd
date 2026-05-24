@@ -37,6 +37,10 @@ const HINT_ACTIVE_LAYER := &"active_layer"
 # subscribes to refresh the ghost-vertex preview state.
 const HINT_POLY_EDGE_INSERT := &"poly_edge_insert"
 const HINT_ABSOLUTE_SNAP := &"absolute_snap"
+# Test Seamless toggle changed. The canvas redraws ghost copies of the
+# polygon fill in the 8 surrounding tiles when this is on; the toolbar
+# button reflects the new state.
+const HINT_TEST_SEAMLESS := &"test_seamless"
 
 # Per-entry layer kind, parallel to `Polygon2D.polygons` once written out.
 const LAYER_KIND_BLENDER := 0   # 3-vertex triangle belonging to the singleton Blender layer
@@ -123,6 +127,11 @@ var vertex_magnet_enabled: bool = true
 # rather than snapping the cursor delta. Lets a vertex at (1, 1) on
 # snap=4 land at (4, 4) instead of (5, 5).
 var absolute_snap_enabled: bool = false
+# When on, the canvas draws ghost copies of the polygon fill in the 8
+# tiles surrounding the current frame so the user can preview tileability
+# live as they edit. Visualisation only — no resource mutation, no
+# hit-testing on the ghosts. Session-only (resets on target switch).
+var test_seamless_enabled: bool = false
 var recent_colors: Array[Color] = []  # most-recently-painted first, persisted to user://
 # Poly-mode toggle: when on, the canvas previews a "ghost vertex" at the
 # closest point on the active Polygon layer's outline edges under the cursor,
@@ -240,6 +249,9 @@ func _reset_session_state_for_target_switch() -> void:
 	if preview_mode != PREVIEW_NONE:
 		preview_mode = PREVIEW_NONE
 		state_changed.emit(HINT_PREVIEW)
+	if test_seamless_enabled:
+		test_seamless_enabled = false
+		state_changed.emit(HINT_TEST_SEAMLESS)
 
 
 func _emit_target_changed_hints() -> void:
@@ -875,6 +887,13 @@ func set_absolute_snap_enabled(enabled: bool) -> void:
 		return
 	absolute_snap_enabled = enabled
 	state_changed.emit(HINT_ABSOLUTE_SNAP)
+
+
+func set_test_seamless_enabled(enabled: bool) -> void:
+	if test_seamless_enabled == enabled:
+		return
+	test_seamless_enabled = enabled
+	state_changed.emit(HINT_TEST_SEAMLESS)
 
 
 # ---- Poly-layer outline mutators ----------------------------------------

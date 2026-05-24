@@ -7,7 +7,8 @@ extends RefCounted
 # back after calling build().
 #
 # Row 1 — always visible / always enabled: file ops, mode buttons, layer
-#          switchers, paint colour, inner-edges toggle, mirror, snap, settings.
+#          switchers, paint colour, inner-edges toggle, mirror, test seamless,
+#          snap, settings.
 # Row 2 — Blender-layer tools. Always visible; widgets disabled when the
 #          active layer isn't Blender (see _refresh_layer_row_enabled).
 # Row 3 — Polygon-layer tools. Always visible; widgets disabled when no
@@ -44,6 +45,7 @@ var row_tri_only: Array[Control] = []
 var row_poly_only: Array[Control] = []
 var action_extra_widgets: Array[Control] = []
 var mirror_mode_button: Button = null
+var test_seamless_button: Button = null
 var blender_layer_button: Button = null
 var new_polygon_button: Button = null
 var edge_insert_button: Button = null
@@ -214,6 +216,21 @@ func _build_row1_shared() -> void:
 	inner_edges_button.toggled.connect(Callable(_host, "_on_inner_edges_toggled"))
 	_toolbar.add_child(inner_edges_button)
 
+	# Test Seamless is a render-only toggle (the canvas draws ghost copies of
+	# the polygon fill in the 8 surrounding tiles while it's on), so it lives
+	# on the shared row beside the other global visualisation controls.
+	test_seamless_button = Button.new()
+	test_seamless_button.flat = true
+	test_seamless_button.toggle_mode = true
+	test_seamless_button.tooltip_text = "Test Seamless: while on, render ghost copies of the composited art in the 8 surrounding tiles to preview tileability. Updates live as you edit; no data mutation."
+	if theme and theme.has_icon("PackedScene", "EditorIcons"):
+		test_seamless_button.icon = theme.get_icon("PackedScene", "EditorIcons")
+	else:
+		test_seamless_button.text = "Seamless"
+	test_seamless_button.toggled.connect(Callable(_host, "_on_test_seamless_toggled"))
+	_toolbar.add_child(test_seamless_button)
+	action_extra_widgets.append(test_seamless_button)
+
 	_toolbar.add_child(VSeparator.new())
 
 	node_label = Label.new()
@@ -316,8 +333,6 @@ func _build_row2_blender_only() -> void:
 		Callable(_host, "_on_fill_v_pressed")))
 	_tag_tri_only(_add_action_button_tri("Bucket", "Fill E", "Fill Triangle from Edges: 3 selected connected edges → new triangle face (edge mode, Blender layer)",
 		Callable(_host, "_on_fill_e_pressed")))
-	_tag_tri_only(_add_action_button_tri("PackedScene", "Seamless", "Test Seamless: duplicate polygon in a 3×3 grid to preview tileability (Blender layer only). Undo to revert.",
-		Callable(_host, "_on_test_seamless_pressed")))
 
 
 # ---- Row 3 (Polygon subset) — always visible; disabled when active layer is not Polygon ----
