@@ -98,6 +98,7 @@ func _ready() -> void:
 	_canvas = CanvasView.new()
 	_canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_canvas.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_canvas.host_action_requested.connect(_on_canvas_host_action_requested)
 	root.add_child(_canvas)
 
 	var status_bar := HBoxContainer.new()
@@ -508,6 +509,18 @@ func _on_save_as_path_picked(path: String) -> void:
 	var saved: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
 	if saved != null:
 		_session.set_resource(saved)
+
+
+func _on_canvas_host_action_requested(action: String) -> void:
+	match action:
+		"file_new":
+			_on_new_pressed()
+		"file_save":
+			_on_save_pressed()
+		"file_save_as":
+			_on_save_as_pressed()
+		"open_shortcuts":
+			_on_settings_pressed()
 
 
 func _on_settings_pressed() -> void:

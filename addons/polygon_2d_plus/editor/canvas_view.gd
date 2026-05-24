@@ -100,6 +100,12 @@ const MARQUEE_FILL_ALPHA := 0.15
 
 const ZOOM_STEP := 1.25
 
+# Emitted when a keyboard shortcut resolves to an action that the canvas
+# cannot fulfil on its own (file ops, opening dialogs, etc.). main_screen
+# connects and routes the request to its toolbar-button handler so the
+# shortcut and the button stay in sync.
+signal host_action_requested(action: String)
+
 var _session: RefCounted = null
 var _pickers: RefCounted = null  # CanvasPickers
 var _view: CanvasViewState = null
@@ -1373,6 +1379,47 @@ func _dispatch_action(action: String) -> bool:
 			_session.set_preview_mode(PREVIEW_NONE if _session.preview_mode == PREVIEW_CUT else PREVIEW_CUT)
 		"preview_paint":
 			_session.set_preview_mode(PREVIEW_NONE if _session.preview_mode == PREVIEW_PAINT else PREVIEW_PAINT)
+		"preview_paint_avg":
+			_session.set_preview_mode(PREVIEW_NONE if _session.preview_mode == PREVIEW_PAINT_AVG else PREVIEW_PAINT_AVG)
+		"preview_subdivide":
+			_session.set_preview_mode(PREVIEW_NONE if _session.preview_mode == PREVIEW_SUBDIVIDE else PREVIEW_SUBDIVIDE)
+		"toggle_mirror":
+			_session.set_mirror_enabled(not _session.mirror_enabled)
+		"toggle_test_seamless":
+			_session.set_test_seamless_enabled(not _session.test_seamless_enabled)
+		"toggle_magnet":
+			_session.set_vertex_magnet(not _session.vertex_magnet_enabled)
+		"toggle_absolute_snap":
+			_session.set_absolute_snap_enabled(not _session.absolute_snap_enabled)
+		"toggle_edge_insert":
+			_session.set_poly_edge_insert_enabled(not _session.poly_edge_insert_enabled)
+		"goto_blender_layer":
+			_session.set_active_layer(EditSession.ACTIVE_LAYER_BLENDER)
+		"new_polygon_layer":
+			_session.add_polygon_layer()
+		"lock_toggle":
+			if _session.edit_mode == MODE_VERTEX:
+				var locked: PackedInt32Array = _session.selected_vertices.duplicate()
+				if not locked.is_empty():
+					_session.toggle_locks(locked)
+		"merge_verts":
+			GeometryOps.merge_selected_verts(_session)
+		"create_edge":
+			GeometryOps.create_edge_chord_split(_session)
+		"subdivide_edges":
+			GeometryOps.subdivide_selected_edges(_session)
+		"compact_verts":
+			GeometryOps.compact(_session)
+		"triangle_cut":
+			GeometryOps.triangle_cut(_session)
+		"split_verts":
+			GeometryOps.split_selected_verts(_session)
+		"fill_tri_verts":
+			GeometryOps.fill_triangle_from_verts(_session)
+		"fill_tri_edges":
+			GeometryOps.fill_triangle_from_edges(_session)
+		"file_new", "file_save", "file_save_as", "open_shortcuts":
+			host_action_requested.emit(action)
 		_:
 			return false
 	return true
