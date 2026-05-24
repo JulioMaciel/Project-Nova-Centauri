@@ -39,6 +39,7 @@ var _suppress_snap_signal: bool = false
 var _mode_buttons: Dictionary = {}  # mode (int) → Button
 var _mode_button_group: ButtonGroup = null
 var _inner_edges_button: Button = null
+var _hover_only_vertices_button: Button = null
 var _preview_buttons: Dictionary = {}  # preview_mode (int) → Button
 var _ribbon_picker: ColorPickerButton = null
 var _action_buttons: Array[Button] = []  # one-shot geometry ops (visible when a node is loaded)
@@ -53,14 +54,19 @@ var _blender_layer_button: Button = null
 var _new_polygon_button: Button = null
 var _edge_insert_button: Button = null
 var _settings_button: Button = null
+var _debug_button: Button = null
 var _shortcuts_window: Window = null
 var _magnet_button: Button = null
 var _absolute_snap_button: Button = null
 var _recent_colors_menu: MenuButton = null
 var _new_button: Button = null
-var _save_button: Button = null
-var _save_as_button: Button = null
-var _save_as_dialog: EditorFileDialog = null
+
+# Re-entrancy guard for the auto-save hook: ResourceSaver.save doesn't
+# normally re-emit `changed`, but if some path ever did we don't want a
+# save→changed→save loop.
+var _autosave_in_progress: bool = false
+const AUTOSAVE_DIR := "res://art/polyplus"
+const AUTOSAVE_DEFAULT_BASENAME := "untitled_polyplus_art"
 
 
 func _init() -> void:
@@ -118,11 +124,10 @@ func _build_toolbar() -> void:
 	var builder := ToolbarBuilder.new()
 	builder.build(_toolbar_row1, _toolbar_row2, _toolbar_row3, self)
 	_new_button = builder.new_button
-	_save_button = builder.save_button
-	_save_as_button = builder.save_as_button
 	_mode_buttons = builder.mode_buttons
 	_mode_button_group = builder.mode_button_group
 	_inner_edges_button = builder.inner_edges_button
+	_hover_only_vertices_button = builder.hover_only_vertices_button
 	_preview_buttons = builder.preview_buttons
 	_ribbon_picker = builder.ribbon_picker
 	_action_buttons = builder.action_buttons
@@ -135,6 +140,7 @@ func _build_toolbar() -> void:
 	_new_polygon_button = builder.new_polygon_button
 	_edge_insert_button = builder.edge_insert_button
 	_settings_button = builder.settings_button
+	_debug_button = builder.debug_button
 	_magnet_button = builder.magnet_button
 	_absolute_snap_button = builder.absolute_snap_button
 	_recent_colors_menu = builder.recent_colors_menu
@@ -210,6 +216,7 @@ func _wire_session() -> void:
 	_refresh_swatches()
 	_on_session_edge_insert_changed(_session.poly_edge_insert_enabled)
 	_on_session_test_seamless_changed(_session.test_seamless_enabled)
+	_on_session_debug_recording_changed(_session.is_debug_recording())
 
 
 func _on_session_state_changed(hint: StringName) -> void:
@@ -244,12 +251,15 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_on_session_edge_insert_changed(_session.poly_edge_insert_enabled)
 		&"test_seamless":
 			_on_session_test_seamless_changed(_session.test_seamless_enabled)
+		&"debug_recording":
+			_on_session_debug_recording_changed(_session.is_debug_recording())
 		&"polygon_mutated":
 			_on_polygon_mutated()
 
 
 func _on_polygon_mutated() -> void:
 	_on_target_changed()
+	_autosave_current()
 
 
 # Target-agnostic refresh — called from set_resource / set_node hints,
@@ -285,11 +295,6 @@ func _on_target_changed() -> void:
 		w.visible = has_target
 	if _mirror_mode_button != null:
 		_mirror_mode_button.visible = has_target
-	# Save is greyed-out until the resource has a `resource_path` — until
-	# then the only meaningful write is Save As.
-	if _save_button != null:
-		var has_path: bool = has_target and _session.edited_resource.resource_path != ""
-		_save_button.disabled = not has_path
 	_on_session_active_layer_changed()
 
 
@@ -373,6 +378,11 @@ func _on_mode_button_pressed(mode: int) -> void:
 func _on_inner_edges_toggled(pressed: bool) -> void:
 	if _session != null:
 		_session.set_show_inner_edges(pressed)
+
+
+func _on_hover_only_vertices_toggled(pressed: bool) -> void:
+	if _canvas != null:
+		_canvas.set_hover_only_vertices(pressed)
 
 
 func _on_preview_button_toggled(pressed: bool, preview_mode: int) -> void:
@@ -463,62 +473,70 @@ func _on_create_edge_pressed() -> void:
 func _on_new_pressed() -> void:
 	if _session == null:
 		return
+	var path: String = _pick_new_autosave_path()
 	var art: Resource = PolyPlusArtScript.new()
-	_session.set_resource(art)
+	var err: int = ResourceSaver.save(art, path)
+	if err != OK:
+		push_error("[PolyPlus] new-file save failed for %s: %s" % [path, err])
+		return
+	# Re-load through the resource cache so future edits target the same
+	# in-memory resource the FileSystem dock will surface on click.
+	var saved: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+	if saved == null:
+		push_error("[PolyPlus] new-file reload failed for %s" % path)
+		return
+	_session.set_resource(saved)
+	# Make the editor surface the new file: rescan so FS picks it up, then
+	# navigate the FileSystem dock to highlight it.
+	var fs := EditorInterface.get_resource_filesystem()
+	if fs != null:
+		fs.scan()
+	var dock := EditorInterface.get_file_system_dock()
+	if dock != null:
+		dock.navigate_to_path(path)
 
 
-func _on_save_pressed() -> void:
+# Builds res://art/polyplus/untitled_polyplus_art[_N].tres, creating the
+# directory if needed and bumping the suffix until a free filename is found.
+func _pick_new_autosave_path() -> String:
+	if not DirAccess.dir_exists_absolute(AUTOSAVE_DIR):
+		DirAccess.make_dir_recursive_absolute(AUTOSAVE_DIR)
+	var base := "%s/%s" % [AUTOSAVE_DIR, AUTOSAVE_DEFAULT_BASENAME]
+	var candidate := "%s.tres" % base
+	var i := 2
+	while FileAccess.file_exists(candidate):
+		candidate = "%s_%d.tres" % [base, i]
+		i += 1
+	return candidate
+
+
+func _autosave_current() -> void:
+	if _autosave_in_progress:
+		return
 	if _session == null or not _session.has_target():
 		return
 	var art: Resource = _session.edited_resource
 	if art.resource_path == "":
-		_on_save_as_pressed()
 		return
+	_autosave_in_progress = true
 	var err: int = ResourceSaver.save(art, art.resource_path)
+	_autosave_in_progress = false
 	if err != OK:
-		push_error("[PolyPlus] save failed for %s: %s" % [art.resource_path, err])
-
-
-func _on_save_as_pressed() -> void:
-	if _session == null or not _session.has_target():
+		push_error("[PolyPlus] auto-save failed for %s: %s" % [art.resource_path, err])
 		return
-	if _save_as_dialog == null:
-		_save_as_dialog = EditorFileDialog.new()
-		_save_as_dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
-		_save_as_dialog.access = EditorFileDialog.ACCESS_RESOURCES
-		_save_as_dialog.add_filter("*.tres", "PolyPlusArt resource")
-		_save_as_dialog.file_selected.connect(_on_save_as_path_picked)
-		EditorInterface.get_base_control().add_child(_save_as_dialog)
-	var art: Resource = _session.edited_resource
-	if art.resource_path != "":
-		_save_as_dialog.current_path = art.resource_path
-	else:
-		_save_as_dialog.current_file = "untitled.tres"
-	_save_as_dialog.popup_centered_ratio(0.6)
-
-
-func _on_save_as_path_picked(path: String) -> void:
-	if _session == null or not _session.has_target():
-		return
-	var art: Resource = _session.edited_resource
-	var err: int = ResourceSaver.save(art, path)
-	if err != OK:
-		push_error("[PolyPlus] save failed for %s: %s" % [path, err])
-		return
-	# Re-load so resource_path is populated and any future Save targets disk.
-	var saved: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
-	if saved != null:
-		_session.set_resource(saved)
+	# Tell the editor the file on disk is now current. Without this Godot's
+	# EditorUndoRedoManager keeps the resource flagged as "modified" (because
+	# our undo commits incremented its history version) and the close-time
+	# "Save modified resources?" dialog appears even though disk is in sync.
+	var fs := EditorInterface.get_resource_filesystem()
+	if fs != null:
+		fs.update_file(art.resource_path)
 
 
 func _on_canvas_host_action_requested(action: String) -> void:
 	match action:
 		"file_new":
 			_on_new_pressed()
-		"file_save":
-			_on_save_pressed()
-		"file_save_as":
-			_on_save_as_pressed()
 		"open_shortcuts":
 			_on_settings_pressed()
 
@@ -582,6 +600,21 @@ func _on_absolute_snap_toggled(pressed: bool) -> void:
 func _on_session_absolute_snap_changed(enabled: bool) -> void:
 	if _absolute_snap_button != null and _absolute_snap_button.button_pressed != enabled:
 		_absolute_snap_button.set_pressed_no_signal(enabled)
+
+
+func _on_debug_toggled(pressed: bool) -> void:
+	if _session == null:
+		return
+	var actual: bool = _session.set_debug_recording_enabled(pressed)
+	# start() can refuse (no target, file open failure). Re-sync the button
+	# to the recorder's real state instead of trusting the toggle event.
+	if actual != pressed and _debug_button != null:
+		_debug_button.set_pressed_no_signal(actual)
+
+
+func _on_session_debug_recording_changed(enabled: bool) -> void:
+	if _debug_button != null and _debug_button.button_pressed != enabled:
+		_debug_button.set_pressed_no_signal(enabled)
 
 
 static func _scene_relative_path(node: Node) -> String:

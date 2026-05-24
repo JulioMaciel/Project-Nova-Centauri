@@ -11,6 +11,7 @@ const SessionUndoOps := preload("res://addons/polygon_2d_plus/editor/session_und
 const PolyOutlineOps := preload("res://addons/polygon_2d_plus/editor/tools/poly_outline_ops.gd")
 const VertexLocking := preload("res://addons/polygon_2d_plus/editor/vertex_locking.gd")
 const MirrorNormalize := preload("res://addons/polygon_2d_plus/editor/mirror_normalize.gd")
+const DebugRecorder := preload("res://addons/polygon_2d_plus/editor/debug_recorder.gd")
 
 # Single consolidated state signal. Consumers connect once and switch on the
 # hint to dispatch. Payload-carrying data is read directly from session fields.
@@ -41,6 +42,9 @@ const HINT_ABSOLUTE_SNAP := &"absolute_snap"
 # polygon fill in the 8 surrounding tiles when this is on; the toolbar
 # button reflects the new state.
 const HINT_TEST_SEAMLESS := &"test_seamless"
+# Debug recorder toggle changed (started / stopped, including auto-disable
+# on resource swap). The toolbar button reflects the new pressed state.
+const HINT_DEBUG_RECORDING := &"debug_recording"
 
 # Per-entry layer kind, parallel to `Polygon2D.polygons` once written out.
 const LAYER_KIND_BLENDER := 0   # 3-vertex triangle belonging to the singleton Blender layer
@@ -138,6 +142,26 @@ var recent_colors: Array[Color] = []  # most-recently-painted first, persisted t
 # and an LMB click on the ghost inserts that vertex. Session-only state.
 var poly_edge_insert_enabled: bool = false
 
+# Set by notify_polygon_mutated before emitting HINT_POLYGON_MUTATED so the
+# debug recorder can label the snapshot with the action_name the user just
+# triggered. Empty string ⇔ the mutation came in via the
+# Resource.changed → _on_edited_resource_changed bridge (an undo / redo
+# replay, or a tool that staged but didn't pass a name).
+var last_action_name: String = ""
+
+# Hint set by resource-level setters (set_mirror_enabled, set_frame_size,
+# toggle_locks, …) right before they call commit_action. Those setters
+# commit through add_do_property + emit_changed, which routes back through
+# the Resource.changed → notify_polygon_mutated("") bridge — so without
+# this hint the debug recorder would label the snapshot "(redo)" instead
+# of the real action name. notify_polygon_mutated reads + consumes it.
+var _pending_action_name: String = ""
+
+# Debug recorder (RefCounted). Lazy-created the first time the user toggles
+# Debug Mode on. The session owns its lifecycle so set_resource can auto-stop
+# recording before any art swap.
+var debug_recorder: RefCounted = null
+
 # Re-entrancy guard for the mirror-normalize follow-up. _normalize_mirror_now
 # commits its own (MERGE_ALL-merged) action; that commit fires
 # Resource.changed → _on_edited_resource_changed → notify_polygon_mutated.
@@ -159,6 +183,27 @@ func _init(p_undo_redo: EditorUndoRedoManager) -> void:
 	undo_redo = p_undo_redo
 	_cache = SessionCache.new()
 	recent_colors = PaletteStorage.load_from_disk(RECENT_PALETTE_PATH)
+
+
+# ---- Debug recorder -----------------------------------------------------
+
+func is_debug_recording() -> bool:
+	return debug_recorder != null and debug_recorder.is_recording()
+
+
+func set_debug_recording_enabled(enabled: bool) -> bool:
+	if enabled == is_debug_recording():
+		return enabled
+	if enabled:
+		if debug_recorder == null:
+			debug_recorder = DebugRecorder.new()
+		var ok: bool = debug_recorder.start(self)
+		state_changed.emit(HINT_DEBUG_RECORDING)
+		return ok
+	if debug_recorder != null:
+		debug_recorder.stop("user_toggle")
+	state_changed.emit(HINT_DEBUG_RECORDING)
+	return false
 
 
 # ---- Recent-colour palette ---------------------------------------------
@@ -190,6 +235,13 @@ func set_resource(art: Resource) -> void:
 		return
 	if edited_resource == art and art != null:
 		return
+	# Defensive: any art swap (including clear to null) terminates an
+	# in-progress debug recording, so the .jsonl file captures exactly one
+	# art piece per run. The recorder writes a final {stopped, reason} line
+	# before closing.
+	if debug_recorder != null and debug_recorder.is_recording():
+		debug_recorder.notify_resource_swap(art)
+		state_changed.emit(HINT_DEBUG_RECORDING)
 	if edited_resource != null and edited_resource.changed.is_connected(_on_edited_resource_changed):
 		edited_resource.changed.disconnect(_on_edited_resource_changed)
 	edited_resource = art
@@ -405,6 +457,7 @@ func set_mirror_enabled(enabled: bool) -> void:
 	ur.add_undo_method(edited_resource, "emit_changed")
 	ur.add_do_method(self, "_apply_mirror_state", enabled, mirror_axis_x)
 	ur.add_undo_method(self, "_apply_mirror_state", mirror_enabled, mirror_axis_x)
+	_pending_action_name = "PolyPlus: Toggle Mirror Mode"
 	ur.commit_action()
 
 
@@ -425,6 +478,7 @@ func set_mirror_axis_x(axis_x: float) -> void:
 	ur.add_undo_method(edited_resource, "emit_changed")
 	ur.add_do_method(self, "_apply_mirror_state", mirror_enabled, axis_x)
 	ur.add_undo_method(self, "_apply_mirror_state", mirror_enabled, mirror_axis_x)
+	_pending_action_name = "PolyPlus: Set Mirror Axis X"
 	ur.commit_action()
 
 
@@ -860,6 +914,7 @@ func set_frame_size(size: int) -> void:
 	ur.add_undo_method(edited_resource, "emit_changed")
 	ur.add_do_method(self, "_apply_frame_size", clamped)
 	ur.add_undo_method(self, "_apply_frame_size", prev)
+	_pending_action_name = "PolyPlus: Set Frame Size"
 	ur.commit_action()
 
 
@@ -1129,7 +1184,19 @@ func notify_polygon_mutated(action_name: String = "") -> void:
 	selected_vertices = _filter_selection(selected_vertices, vertex_count())
 	selected_edges = _filter_selection(selected_edges, edge_count())
 	selected_faces = _filter_selection(selected_faces, face_count())
+	# Stash the action_name for the debug recorder to read off in its
+	# state_changed handler. Cleared back to "" after emit so a future
+	# undo / redo replay (which doesn't pass a name) isn't mislabeled.
+	# Resource-level setters (mirror / frame / locks) commit via
+	# add_do_property + emit_changed and arrive here with action_name=""
+	# — those route their name through _pending_action_name instead.
+	if action_name != "":
+		last_action_name = action_name
+	else:
+		last_action_name = _pending_action_name
 	state_changed.emit(HINT_POLYGON_MUTATED)
+	last_action_name = ""
+	_pending_action_name = ""
 	# Mirror Mode: the right half must be an exact mirror of the left.
 	# Most edits preserve symmetry already (drag / nudge clamp + propagate
 	# to the counterpart tick-by-tick) so the check fast-paths to a no-op

@@ -7,6 +7,7 @@ extends RefCounted
 
 const ALT_STEPS: Array[float] = [0.41, 0.59, 0.0]
 const MirrorNormalize := preload("res://addons/polygon_2d_plus/editor/mirror_normalize.gd")
+const DragMove := preload("res://addons/polygon_2d_plus/editor/tools/drag_move.gd")
 
 
 static func apply_nudge(session, direction: Vector2) -> bool:
@@ -112,11 +113,17 @@ static func _apply_delta(session, delta: Vector2, action_name: String) -> bool:
 	sorted.sort()
 	var counterparts: Dictionary = session.mirror_counterparts(indices)
 	var processed: Dictionary = {}
+	var mirror_on: bool = session.mirror_enabled
+	var axis_x: float = session.mirror_axis_x
+	# Cap the nudge so no moving vertex (or its mirror image) leaves the
+	# frame. A zero-clamp here means the nudge would push past a wall, so
+	# nothing changes and we report no-op below via the `new_pts == pts` guard.
+	delta = DragMove.clamp_delta_to_frame(
+			delta, indices, pts, counterparts, mirror_on, axis_x,
+			float(session.frame_size))
 	var mirror_delta := Vector2(-delta.x, delta.y)
 	var step: float = float(session.snap_step())
 	var absolute_snap: bool = session.absolute_snap_enabled
-	var mirror_on: bool = session.mirror_enabled
-	var axis_x: float = session.mirror_axis_x
 	for i in sorted:
 		if processed.has(i):
 			continue

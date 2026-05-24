@@ -114,19 +114,31 @@ static func build_mirrored_state(
 	# spawned mirror instead of being dropped. This keeps entries that span
 	# the axis (e.g. the starter equilateral triangle from add_polygon_layer)
 	# intact across the toggle-on normalize.
+	#
+	# Each spawned mirror is claimed by at most one RIGHT vert. Without this,
+	# two LEFT verts at the same position (e.g. the user dragged one vertex
+	# onto another) share a single mirror position, and every RIGHT vert at
+	# that mirror position collapses onto the first LEFT's mirror — silently
+	# re-routing later edits through the wrong triangle's vertex.
+	var claimed_mirrors: Dictionary = {}
 	for i in n:
 		if cls[i] != 2:
 			continue
 		var rp: Vector2 = polygon[i]
-		# Find a LEFT vert whose mirror matches rp.
+		# Find a LEFT vert whose mirror matches rp and whose spawned mirror
+		# hasn't already been claimed by a prior rescue.
 		var matched_mirror_new: int = -1
 		for old_idx in left_old_indices:
 			var lp: Vector2 = polygon[old_idx]
 			if absf(lp.x + rp.x - 2.0 * axis_x) <= EPS and absf(lp.y - rp.y) <= EPS:
-				matched_mirror_new = left_new_to_mirror_new[vertex_remap[old_idx]]
+				var candidate: int = left_new_to_mirror_new[vertex_remap[old_idx]]
+				if claimed_mirrors.has(candidate):
+					continue
+				matched_mirror_new = candidate
 				break
 		if matched_mirror_new >= 0:
 			vertex_remap[i] = matched_mirror_new
+			claimed_mirrors[matched_mirror_new] = true
 
 	# Step 3: rebuild flat layer entries.
 	# Each authoritative entry stays; entries with any LEFT vertex spawn a
@@ -156,22 +168,25 @@ static func build_mirrored_state(
 		# Authoritative entry: remap indices.
 		var remapped := PackedInt32Array()
 		var has_left := false
-		var all_axis := true
+		var has_axis := false
 		var entry_member: Dictionary = {}
 		for vi in pe:
 			var ni: int = vertex_remap[vi]
 			remapped.append(ni)
 			entry_member[ni] = true
-			# Original classification: LEFT spawns a mirror; AXIS is self-paired.
-			# A rescued RIGHT vert (was cls 2, now points to a mirror_new) leaves
-			# all_axis at its current value — it didn't contribute a LEFT, but
-			# the entry's overall LEFT-ness is set by the LEFT verts.
 			if cls[vi] == 0:
 				has_left = true
-				all_axis = false
 			elif cls[vi] == 1:
-				pass  # axis vert
-			# (Unrescued RIGHT was filtered above.)
+				has_axis = true
+			# A rescued RIGHT vert (cls 2, vertex_remap points to a mirror_new)
+			# contributes neither LEFT nor AXIS membership.
+		# Drop entries that consist entirely of rescued RIGHT verts — they were
+		# spawned mirrors from a previous normalize, and the matching LEFT
+		# entry's freshly-spawned mirror below already covers them. Without
+		# this drop, every commit appends a duplicate of each mirror entry.
+		if not has_left and not has_axis:
+			continue
+		var all_axis: bool = not has_left
 		entry_remap[entry_idx] = new_polygons.size()
 		new_polygons.append(remapped)
 		new_kind.append(k_tag)

@@ -62,4 +62,8 @@ static func toggle_locks(session: RefCounted, indices: PackedInt32Array) -> void
 	ur.add_undo_method(session.edited_resource, "emit_changed")
 	ur.add_do_method(session, "_apply_locked_state", new_arr)
 	ur.add_undo_method(session, "_apply_locked_state", prev_arr)
+	# Forward the action name to the debug recorder via session's pending
+	# slot; commit_action fires emit_changed → notify_polygon_mutated(""),
+	# which would otherwise mislabel the snapshot as "(redo)".
+	session._pending_action_name = action_name
 	ur.commit_action()

@@ -78,10 +78,10 @@ const EDGE_HOVER_DEFAULT_COLOR := Color(1.0, 0.55, 0.15, 1.0)
 const EDGE_HOVER_DEFAULT_WIDTH := 4.0
 const EDGE_SELECT_DEFAULT_COLOR := Color(0.3, 0.7, 1.0, 1.0)
 const EDGE_SELECT_DEFAULT_WIDTH := 5.0
-const VERTEX_DEFAULT_COLOR := Color(0.7, 0.85, 1.0, 0.75)
+const VERTEX_DEFAULT_COLOR := Color(1.0, 0.82, 0.2, 1.0)
 const VERTEX_HOVER_DEFAULT_COLOR := Color(1.0, 0.55, 0.15, 1.0)
 const VERTEX_SELECT_DEFAULT_COLOR := Color(0.3, 0.7, 1.0, 1.0)
-const VERTEX_DEFAULT_RADIUS := 2.5
+const VERTEX_DEFAULT_RADIUS := 3.5
 const FACE_HOVER_DEFAULT_COLOR := Color(1.0, 0.55, 0.15, 0.32)
 const FACE_SELECT_DEFAULT_COLOR := Color(0.3, 0.7, 1.0, 0.45)
 const LAYER_OUTLINE_DEFAULT_COLOR := Color(1.0, 0.4, 0.7, 1.0)
@@ -153,6 +153,18 @@ var _preview_valid: bool = false
 
 # Last seen mouse position (used by paint preview to hit-test at commit time).
 var _last_mouse_screen: Vector2 = Vector2.ZERO
+
+# Vertex-mode visualisation toggle: when true, only hovered + selected vertex
+# dots render; the rest stay hidden until the cursor approaches them. Hit
+# testing is unaffected (the same 10px hover radius continues to drive picks).
+var hover_only_vertices: bool = false
+
+
+func set_hover_only_vertices(enabled: bool) -> void:
+	if hover_only_vertices == enabled:
+		return
+	hover_only_vertices = enabled
+	queue_redraw()
 
 
 func _init() -> void:
@@ -310,11 +322,29 @@ func _on_preview_changed(mode: int) -> void:
 	_preview_hit_edge = -1
 	_preview_hit_face = -1
 	_preview_valid = false
-	# Swap the canvas cursor to a crosshair while a click-driven preview tool
-	# is armed (Paint, Paint Avg, Subdivide, Tri, Stitch, Cut) so the user has
-	# visual feedback that LMB will commit a tool action instead of selecting.
-	mouse_default_cursor_shape = Control.CURSOR_CROSS if mode != PREVIEW_NONE else Control.CURSOR_ARROW
+	# Swap the canvas cursor to a tool-specific shape while a click-driven
+	# preview tool is armed, so the user has visual feedback that LMB will
+	# commit a tool action instead of selecting.
+	mouse_default_cursor_shape = _cursor_shape_for_preview(mode)
 	queue_redraw()
+
+
+# Maps a preview tool to the Control cursor shape that best reads as the
+# tool's purpose:
+#   - Placement / insertion (Tri, Stitch, Subdivide) → CROSS (precise target).
+#   - Cut → VSPLIT (split-the-element affordance).
+#   - Paint / Paint Avg → POINTING_HAND (click-to-apply affordance).
+# PREVIEW_NONE falls back to the platform arrow.
+static func _cursor_shape_for_preview(mode: int) -> int:
+	match mode:
+		PREVIEW_TRI, PREVIEW_TRI_E, PREVIEW_SUBDIVIDE:
+			return Control.CURSOR_CROSS
+		PREVIEW_CUT:
+			return Control.CURSOR_VSPLIT
+		PREVIEW_PAINT, PREVIEW_PAINT_AVG:
+			return Control.CURSOR_POINTING_HAND
+		_:
+			return Control.CURSOR_ARROW
 
 
 # ---- Transform helpers --------------------------------------------------
@@ -619,9 +649,13 @@ func _draw_vertices() -> void:
 	var mirror_on: bool = _session.mirror_enabled
 	var axis_x: float = _session.mirror_axis_x
 	for i in pts.size():
-		var p := _view.world_to_screen(pts[i])
 		var is_sel: bool = selected.has(i)
 		var is_hov: bool = hovered == i
+		# Hover-only mode keeps the dots out of the way until the cursor is
+		# near; selected dots stay visible so the user can see their pick.
+		if hover_only_vertices and not is_sel and not is_hov:
+			continue
+		var p := _view.world_to_screen(pts[i])
 		var is_locked: bool = _session.is_vertex_locked(i)
 		# Vertex on a non-active layer renders dimmer; selection / hover
 		# highlights only apply to active-layer verts (the user can't
@@ -880,9 +914,14 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 	# not the live preview that this tick is about to overwrite.
 	var counterparts: Dictionary = _session.mirror_counterparts(indices, 1.0, _drag_move.original_pts)
 	var processed: Dictionary = {}
-	var mirror_delta := Vector2(-delta_world.x, delta_world.y)
 	var mirror_on: bool = _session.mirror_enabled
 	var axis_x: float = _session.mirror_axis_x
+	# Keep every moving vertex (and its mirror image, if any) inside the
+	# frame. Done last so it overrides snap / magnet / shift-axis.
+	delta_world = DragMove.clamp_delta_to_frame(
+			delta_world, indices, _drag_move.original_pts,
+			counterparts, mirror_on, axis_x, float(_session.frame_size))
+	var mirror_delta := Vector2(-delta_world.x, delta_world.y)
 	for i in sorted:
 		if processed.has(i):
 			continue
@@ -1418,7 +1457,7 @@ func _dispatch_action(action: String) -> bool:
 			GeometryOps.fill_triangle_from_verts(_session)
 		"fill_tri_edges":
 			GeometryOps.fill_triangle_from_edges(_session)
-		"file_new", "file_save", "file_save_as", "open_shortcuts":
+		"file_new", "open_shortcuts":
 			host_action_requested.emit(action)
 		_:
 			return false

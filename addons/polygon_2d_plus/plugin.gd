@@ -35,6 +35,11 @@ func _exit_tree() -> void:
 	if sel and sel.selection_changed.is_connected(_on_editor_selection_changed):
 		sel.selection_changed.disconnect(_on_editor_selection_changed)
 
+	# Close the debug recorder's file handle cleanly before the session is
+	# released, so the JSONL ends with a final {stopped, reason} line.
+	if _session != null and _session.is_debug_recording():
+		_session.set_debug_recording_enabled(false)
+
 	if _main_screen != null:
 		_main_screen.queue_free()
 		_main_screen = null

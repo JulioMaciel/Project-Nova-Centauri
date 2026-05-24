@@ -33,11 +33,10 @@ const DEFAULT_FRAME_SIZE := 128
 # ---- Public output fields (read by main_screen after build()) -----------
 
 var new_button: Button = null
-var save_button: Button = null
-var save_as_button: Button = null
 var mode_buttons: Dictionary = {}
 var mode_button_group: ButtonGroup = null
 var inner_edges_button: Button = null
+var hover_only_vertices_button: Button = null
 var preview_buttons: Dictionary = {}
 var ribbon_picker: ColorPickerButton = null
 var action_buttons: Array[Button] = []
@@ -50,6 +49,7 @@ var blender_layer_button: Button = null
 var new_polygon_button: Button = null
 var edge_insert_button: Button = null
 var settings_button: Button = null
+var debug_button: Button = null
 var magnet_button: Button = null
 var absolute_snap_button: Button = null
 var recent_colors_menu: MenuButton = null
@@ -83,35 +83,13 @@ func _build_row1_shared() -> void:
 
 	new_button = Button.new()
 	new_button.flat = true
-	new_button.tooltip_text = "New PolyPlusArt: create a blank art resource and load it. Use Save As to write it to disk."
+	new_button.tooltip_text = "New PolyPlusArt: auto-create a blank `.tres` under res://art/polyplus/ and load it. The file is auto-saved on every edit."
 	if theme and theme.has_icon("New", "EditorIcons"):
 		new_button.icon = theme.get_icon("New", "EditorIcons")
 	else:
 		new_button.text = "New"
 	new_button.pressed.connect(Callable(_host, "_on_new_pressed"))
 	_toolbar.add_child(new_button)
-
-	save_button = Button.new()
-	save_button.flat = true
-	save_button.tooltip_text = "Save: overwrite the current `.tres` on disk. Disabled until the resource has been Save-As'd at least once."
-	if theme and theme.has_icon("Save", "EditorIcons"):
-		save_button.icon = theme.get_icon("Save", "EditorIcons")
-	else:
-		save_button.text = "Save"
-	save_button.pressed.connect(Callable(_host, "_on_save_pressed"))
-	_toolbar.add_child(save_button)
-	action_extra_widgets.append(save_button)
-
-	save_as_button = Button.new()
-	save_as_button.flat = true
-	save_as_button.tooltip_text = "Save As: write the current PolyPlusArt to a `.tres` file."
-	if theme and theme.has_icon("SaveAs", "EditorIcons"):
-		save_as_button.icon = theme.get_icon("SaveAs", "EditorIcons")
-	else:
-		save_as_button.text = "Save As"
-	save_as_button.pressed.connect(Callable(_host, "_on_save_as_pressed"))
-	_toolbar.add_child(save_as_button)
-	action_extra_widgets.append(save_as_button)
 
 	_toolbar.add_child(VSeparator.new())
 
@@ -127,6 +105,17 @@ func _build_row1_shared() -> void:
 		MODE_FACE, "Polygon2D", "F", "Face mode: select and edit triangles (3)"
 	)
 	mode_buttons[MODE_VERTEX].button_pressed = true
+
+	hover_only_vertices_button = Button.new()
+	hover_only_vertices_button.flat = true
+	hover_only_vertices_button.toggle_mode = true
+	hover_only_vertices_button.tooltip_text = "Hover-only vertices: when on, vertex dots are hidden until the cursor hovers near one (selected dots stay visible). When off, every vertex dot renders in vertex mode."
+	if theme and theme.has_icon("GuiVisibilityHidden", "EditorIcons"):
+		hover_only_vertices_button.icon = theme.get_icon("GuiVisibilityHidden", "EditorIcons")
+	else:
+		hover_only_vertices_button.text = "Hover"
+	hover_only_vertices_button.toggled.connect(Callable(_host, "_on_hover_only_vertices_toggled"))
+	_toolbar.add_child(hover_only_vertices_button)
 
 	_toolbar.add_child(VSeparator.new())
 
@@ -306,6 +295,18 @@ func _build_row1_shared() -> void:
 		settings_button.text = "Shortcuts"
 	settings_button.pressed.connect(Callable(_host, "_on_settings_pressed"))
 	_toolbar.add_child(settings_button)
+
+	debug_button = Button.new()
+	debug_button.flat = true
+	debug_button.toggle_mode = true
+	debug_button.tooltip_text = "Debug Mode: while on, append a JSONL snapshot of the PolyPlusArt to user://polygon_2d_plus_debug/ after every committed action (including undo/redo). Use to reproduce a bug, then hand the file to the AI agent. Auto-disables on art swap."
+	if theme and theme.has_icon("Debug", "EditorIcons"):
+		debug_button.icon = theme.get_icon("Debug", "EditorIcons")
+	else:
+		debug_button.text = "Debug"
+	debug_button.toggled.connect(Callable(_host, "_on_debug_toggled"))
+	_toolbar.add_child(debug_button)
+	action_extra_widgets.append(debug_button)
 
 
 # ---- Row 2 (Blender subset) — always visible; disabled when active layer is not Blender ----

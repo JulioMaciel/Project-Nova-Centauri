@@ -14,8 +14,6 @@ extends RefCounted
 const DEFAULTS: Dictionary = {
 	# File
 	"file_new":           {"label": "New",                   "category": "File",      "key": KEY_N,        "mods": ["ctrl"]},
-	"file_save":          {"label": "Save",                  "category": "File",      "key": KEY_S,        "mods": ["ctrl"]},
-	"file_save_as":       {"label": "Save As",               "category": "File",      "key": KEY_S,        "mods": ["ctrl", "shift"]},
 	"open_shortcuts":     {"label": "Open Shortcuts Panel",  "category": "File",      "key": KEY_NONE,     "mods": []},
 
 	# Modes

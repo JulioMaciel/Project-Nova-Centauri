@@ -35,6 +35,7 @@ addons/polygon_2d_plus/
     ├── canvas_view.gd               # pan / zoom / grid / frame / draw / input pipeline
     ├── edit_session.gd              # shared state (RefCounted); single source of truth
     ├── mirror_normalize.gd          # pure normalize: left-half authoritative, right-half regenerated
+    ├── debug_recorder.gd            # opt-in JSONL recorder: snapshots PolyPlusArt after each user action
     ├── tools/
     │   ├── marquee.gd               # box-select state machine
     │   ├── drag_move.gd             # drag-move snapshot + commit
@@ -266,6 +267,11 @@ shortcuts, default values, and exact numbers.
   window) to revert.
 - **Per-user recent paint palette**:
   `user://polygon_2d_plus_palette.json`.
+- **Debug-mode recordings** (opt-in via the toolbar Debug toggle):
+  `res://addons/polygon_2d_plus/debug_logs/<timestamp>_<art_name>.jsonl`. One file per
+  on→off cycle. Each line is a JSON snapshot of the full `PolyPlusArt`
+  state plus the action_name that produced it (undo/redo are labeled by
+  UndoRedo version delta). Auto-disables on art swap or 50 MB cap.
 - **Per-art data**: serialized to the `PolyPlusArt` `.tres` file —
   `polygon`, `vertex_colors`, `uv`, `blender_layer`, `polygon_layers`,
   `frame_size`, `mirror_enabled`, `mirror_axis_x`, `locked_verts`.
