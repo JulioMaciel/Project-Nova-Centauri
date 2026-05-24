@@ -5,6 +5,13 @@ extends RefCounted
 # resource, mode + selection sets, cached edge / face indices, snap and
 # frame settings, undo_redo handle.
 
+const PaletteStorage := preload("res://addons/polygon_2d_plus/editor/palette_storage.gd")
+const SessionCache := preload("res://addons/polygon_2d_plus/editor/session_cache.gd")
+const SessionUndoOps := preload("res://addons/polygon_2d_plus/editor/session_undo_ops.gd")
+const PolyOutlineOps := preload("res://addons/polygon_2d_plus/editor/tools/poly_outline_ops.gd")
+const VertexLocking := preload("res://addons/polygon_2d_plus/editor/vertex_locking.gd")
+const MirrorNormalize := preload("res://addons/polygon_2d_plus/editor/mirror_normalize.gd")
+
 # Single consolidated state signal. Consumers connect once and switch on the
 # hint to dispatch. Payload-carrying data is read directly from session fields.
 signal state_changed(hint: StringName)
@@ -122,34 +129,27 @@ var recent_colors: Array[Color] = []  # most-recently-painted first, persisted t
 # and an LMB click on the ghost inserts that vertex. Session-only state.
 var poly_edge_insert_enabled: bool = false
 
+# Re-entrancy guard for the mirror-normalize follow-up. _normalize_mirror_now
+# commits its own (MERGE_ALL-merged) action; that commit fires
+# Resource.changed → _on_edited_resource_changed → notify_polygon_mutated.
+# Without this flag we'd recurse into another normalize forever.
+var _mirror_normalize_in_progress: bool = false
+
 # Locked vertices. Indices map to keys in this dict; values always true.
 # Synced from `edited_resource.locked_verts` on `set_resource`; mutations
 # go through `toggle_locks` which writes both the session dict and the
 # resource property in one undo step.
 var locked_verts: Dictionary = {}
 
-# Caches rebuilt on set_resource / notify_polygon_mutated.
-# Edges stored as flat pairs: edges[2*i], edges[2*i+1] are endpoints of edge i.
-# `edge_is_outline[e]` is 1 iff edge e is on the boundary of at least one
-# layer (Blender triangle side, or Polygon-layer outline-loop segment); 0
-# iff it's only a triangulation diagonal of some Polygon layer. The "Show
-# inner edges" toggle gates rendering/hit-test of edges with the byte 0.
-# Faces stored as flat triples: faces[3*i .. 3*i+2] are vertex indices of face i.
-var edges: PackedInt32Array = PackedInt32Array()
-var edge_is_outline: PackedByteArray = PackedByteArray()
-var faces: PackedInt32Array = PackedInt32Array()
-# Per-element provenance. `face_entry[f]` / `edge_entry[e]` is the
-# `polygons` entry index that produced the face / edge. -1 if a shared edge
-# can't be attributed to a single entry (defensive — vertex-ownership
-# invariant should make sharing impossible). Stage 3 uses these for
-# click-to-switch; Stage 4 will use them to gate per-layer ops.
-var face_entry: PackedInt32Array = PackedInt32Array()
-var edge_entry: PackedInt32Array = PackedInt32Array()
+# Geometry cache rebuilt on set_resource / notify_polygon_mutated.
+# All cache state lives in _cache (SessionCache); queries delegate to it.
+var _cache: RefCounted  # SessionCache
 
 
 func _init(p_undo_redo: EditorUndoRedoManager) -> void:
 	undo_redo = p_undo_redo
-	_load_palette_from_disk()
+	_cache = SessionCache.new()
+	recent_colors = PaletteStorage.load_from_disk(RECENT_PALETTE_PATH)
 
 
 # ---- Recent-colour palette ---------------------------------------------
@@ -164,42 +164,8 @@ func record_paint_color_used(c: Color) -> void:
 	recent_colors.insert(0, c)
 	while recent_colors.size() > MAX_RECENT_COLORS:
 		recent_colors.pop_back()
-	_save_palette_to_disk()
+	PaletteStorage.save_to_disk(RECENT_PALETTE_PATH, recent_colors)
 	state_changed.emit(HINT_RECENT_COLORS)
-
-
-func _load_palette_from_disk() -> void:
-	if not FileAccess.file_exists(RECENT_PALETTE_PATH):
-		return
-	var f := FileAccess.open(RECENT_PALETTE_PATH, FileAccess.READ)
-	if f == null:
-		return
-	var text := f.get_as_text()
-	f.close()
-	var json := JSON.new()
-	if json.parse(text) != OK:
-		return
-	var data: Variant = json.data
-	if not (data is Dictionary):
-		return
-	var arr_in: Variant = (data as Dictionary).get("recent", [])
-	if not (arr_in is Array):
-		return
-	recent_colors.clear()
-	for item in arr_in as Array:
-		if item is String:
-			recent_colors.append(Color(item))
-
-
-func _save_palette_to_disk() -> void:
-	var f := FileAccess.open(RECENT_PALETTE_PATH, FileAccess.WRITE)
-	if f == null:
-		return
-	var arr: Array = []
-	for c in recent_colors:
-		arr.append(c.to_html(true))
-	f.store_string(JSON.stringify({"recent": arr}, "  "))
-	f.close()
 
 
 # ---- Mutators -----------------------------------------------------------
@@ -371,87 +337,34 @@ func has_target() -> bool:
 
 
 # ---- Write helpers -------------------------------------------------------
-# Mutators call these inside a `ur.create_action()` / `ur.commit_action()`
-# pair. Each helper writes the resource property and schedules an
-# `emit_changed` on both do and undo so subscribing PolyPlusInstance nodes
-# re-render in lockstep.
+# Thin wrappers that forward to SessionUndoOps so callers can keep the
+# session-as-API pattern (`session.stage_polygon_change(...)`) without the
+# session having to know how the resource schema splits across fields.
 
-# Live (non-undo) write of the polygon array. Used by the drag-move
-# preview which needs 60 fps mutation; the commit at drag release goes
-# through `stage_polygon_change` via the normal undo pipeline.
 func write_polygon_preview(new_pts: PackedVector2Array) -> void:
-	if edited_resource == null:
-		return
-	edited_resource.polygon = new_pts
-	edited_resource.emit_changed()
+	SessionUndoOps.write_polygon_preview(edited_resource, new_pts)
 
 
 func write_vertex_colors_preview(new_colors: PackedColorArray) -> void:
-	if edited_resource == null:
-		return
-	edited_resource.vertex_colors = new_colors
-	edited_resource.emit_changed()
+	SessionUndoOps.write_vertex_colors_preview(edited_resource, new_colors)
 
 
 func stage_polygon_change(ur: EditorUndoRedoManager, new_pts: PackedVector2Array, old_pts: PackedVector2Array) -> void:
-	if edited_resource == null:
-		return
-	ur.add_do_property(edited_resource, "polygon", new_pts)
-	ur.add_undo_property(edited_resource, "polygon", old_pts)
-	ur.add_do_method(edited_resource, "emit_changed")
-	ur.add_undo_method(edited_resource, "emit_changed")
+	SessionUndoOps.stage_polygon_change(edited_resource, ur, new_pts, old_pts)
 
 
 func stage_vertex_colors_change(ur: EditorUndoRedoManager, new_colors: PackedColorArray, old_colors: PackedColorArray) -> void:
-	if edited_resource == null:
-		return
-	ur.add_do_property(edited_resource, "vertex_colors", new_colors)
-	ur.add_undo_property(edited_resource, "vertex_colors", old_colors)
-	ur.add_do_method(edited_resource, "emit_changed")
-	ur.add_undo_method(edited_resource, "emit_changed")
+	SessionUndoOps.stage_vertex_colors_change(edited_resource, ur, new_colors, old_colors)
 
 
 func stage_uv_change(ur: EditorUndoRedoManager, new_uv: PackedVector2Array, old_uv: PackedVector2Array) -> void:
-	if edited_resource == null:
-		return
-	ur.add_do_property(edited_resource, "uv", new_uv)
-	ur.add_undo_property(edited_resource, "uv", old_uv)
-	ur.add_do_method(edited_resource, "emit_changed")
-	ur.add_undo_method(edited_resource, "emit_changed")
+	SessionUndoOps.stage_uv_change(edited_resource, ur, new_uv, old_uv)
 
 
-# Polygons + layer_kind staged together. Splits the flat editor view
-# (`new_polygons` + `new_kind`) into the resource's `blender_layer` (entries
-# tagged BLENDER) and `polygon_layers` (entries tagged POLYGON) arrays and writes
-# the resource properties directly.
 func stage_polygons_change(ur: EditorUndoRedoManager,
-		new_polygons: Array, _old_polygons: Array,
-		new_kind: PackedByteArray, _old_kind: PackedByteArray) -> void:
-	if edited_resource == null:
-		return
-	# Typed locals are required: EditorUndoRedoManager.add_do_property() calls
-	# Object.set() under the hood, and Godot 4 refuses to assign an untyped
-	# Array to an Array[PackedInt32Array] property — silently, so the blender_layer
-	# / polygon_layers writes vanish and the canvas has no faces to render.
-	var new_tri: Array[PackedInt32Array] = []
-	var new_poly: Array[PackedInt32Array] = []
-	for i in new_polygons.size():
-		var entry: Variant = new_polygons[i]
-		if not (entry is PackedInt32Array):
-			continue
-		var k: int = LAYER_KIND_BLENDER if i >= new_kind.size() else new_kind[i]
-		if k == LAYER_KIND_BLENDER:
-			new_tri.append(entry)
-		else:
-			new_poly.append(entry)
-	var old_tri: Array[PackedInt32Array] = edited_resource.blender_layer.duplicate(true)
-	var old_poly: Array[PackedInt32Array] = edited_resource.polygon_layers.duplicate(true)
-	ur.add_do_property(edited_resource, "blender_layer", new_tri)
-	ur.add_undo_property(edited_resource, "blender_layer", old_tri)
-	ur.add_do_property(edited_resource, "polygon_layers", new_poly)
-	ur.add_undo_property(edited_resource, "polygon_layers", old_poly)
-	ur.add_do_method(edited_resource, "emit_changed")
-	ur.add_undo_method(edited_resource, "emit_changed")
+		new_polygons: Array, old_polygons: Array,
+		new_kind: PackedByteArray, old_kind: PackedByteArray) -> void:
+	SessionUndoOps.stage_polygons_change(edited_resource, ur, new_polygons, old_polygons, new_kind, old_kind)
 
 
 func _refresh_triangle_bag_from_active_layer() -> void:
@@ -470,6 +383,12 @@ func set_mirror_enabled(enabled: bool) -> void:
 	ur.create_action("PolyPlus: Toggle Mirror Mode")
 	ur.add_do_property(edited_resource, "mirror_enabled", enabled)
 	ur.add_undo_property(edited_resource, "mirror_enabled", mirror_enabled)
+	# When turning mirror ON, drop the right half and regenerate from the
+	# left half so the resource state starts symmetric. When turning OFF,
+	# geometry stays as-is (the formerly-read-only right half becomes
+	# editable again).
+	if enabled:
+		_stage_mirror_normalize_into(ur, mirror_axis_x)
 	ur.add_do_method(edited_resource, "emit_changed")
 	ur.add_undo_method(edited_resource, "emit_changed")
 	ur.add_do_method(self, "_apply_mirror_state", enabled, mirror_axis_x)
@@ -486,6 +405,10 @@ func set_mirror_axis_x(axis_x: float) -> void:
 	ur.create_action("PolyPlus: Set Mirror Axis X")
 	ur.add_do_property(edited_resource, "mirror_axis_x", axis_x)
 	ur.add_undo_property(edited_resource, "mirror_axis_x", mirror_axis_x)
+	# Moving the axis breaks the existing left/right pairing; re-normalize
+	# against the new axis so the right half is exact again.
+	if mirror_enabled:
+		_stage_mirror_normalize_into(ur, axis_x)
 	ur.add_do_method(edited_resource, "emit_changed")
 	ur.add_undo_method(edited_resource, "emit_changed")
 	ur.add_do_method(self, "_apply_mirror_state", mirror_enabled, axis_x)
@@ -493,11 +416,137 @@ func set_mirror_axis_x(axis_x: float) -> void:
 	ur.commit_action()
 
 
+# Stages the normalize delta (current state → mirrored state about `axis_x`)
+# into an in-progress undo action. Caller is responsible for the surrounding
+# create_action / commit_action. No-op when the state is already normalized.
+func _stage_mirror_normalize_into(ur: EditorUndoRedoManager, axis_x: float) -> void:
+	if edited_resource == null:
+		return
+	var cur_polygon: PackedVector2Array = current_polygon()
+	var cur_polygons: Array = current_polygons().duplicate(true)
+	var cur_kind: PackedByteArray = layer_kind.duplicate()
+	var cur_colors: PackedColorArray = current_vertex_colors()
+	var cur_uv: PackedVector2Array = current_uv()
+	if MirrorNormalize.is_already_normalized(
+			cur_polygon, cur_polygons, cur_kind, cur_colors, cur_uv, axis_x,
+			current_default_color()):
+		return
+	var result: Dictionary = MirrorNormalize.build_mirrored_state(
+		cur_polygon, cur_colors, cur_uv, cur_polygons, cur_kind, axis_x,
+		current_default_color())
+	var new_polygon: PackedVector2Array = result.polygon
+	var new_colors: PackedColorArray = result.vertex_colors
+	var new_uv: PackedVector2Array = result.uv
+	var new_polygons: Array = result.polygons
+	var new_kind: PackedByteArray = result.layer_kind
+	stage_polygon_change(ur, new_polygon, cur_polygon)
+	if new_colors != cur_colors:
+		stage_vertex_colors_change(ur, new_colors, cur_colors)
+	if cur_uv.size() > 0 and new_uv != cur_uv:
+		stage_uv_change(ur, new_uv, cur_uv)
+	stage_polygons_change(ur, new_polygons, cur_polygons, new_kind, cur_kind)
+	# Also remap session-side state (selection, locked_verts, active layer)
+	# through the same do/undo pair so undo restores everything in lockstep.
+	var vertex_remap: PackedInt32Array = result.vertex_remap
+	var entry_remap: PackedInt32Array = result.entry_remap
+	var new_locked: PackedInt32Array = _remap_locked_verts(vertex_remap)
+	var cur_locked: PackedInt32Array = edited_resource.locked_verts.duplicate()
+	if new_locked != cur_locked:
+		ur.add_do_property(edited_resource, "locked_verts", new_locked)
+		ur.add_undo_property(edited_resource, "locked_verts", cur_locked)
+	var new_active: int = _remap_active_layer(entry_remap, new_polygons, new_kind)
+	ur.add_do_method(self, "_apply_mirror_normalize_session_state",
+			new_kind, new_active, new_locked)
+	ur.add_undo_method(self, "_apply_mirror_normalize_session_state",
+			cur_kind, active_layer_index, cur_locked)
+
+
+func _apply_mirror_normalize_session_state(new_kind: PackedByteArray,
+		new_active: int, new_locked: PackedInt32Array) -> void:
+	layer_kind = new_kind.duplicate()
+	active_layer_index = new_active
+	locked_verts = {}
+	for i in new_locked:
+		locked_verts[i] = true
+	_refresh_triangle_bag_from_active_layer()
+	_rebuild_cache()
+	selected_vertices = PackedInt32Array()
+	selected_edges = PackedInt32Array()
+	selected_faces = PackedInt32Array()
+	state_changed.emit(HINT_ACTIVE_LAYER)
+	state_changed.emit(HINT_TRIANGLE_BAG)
+	state_changed.emit(HINT_LOCKED)
+	state_changed.emit(HINT_POLYGON_MUTATED)
+	state_changed.emit(HINT_SELECTION)
+
+
+func _remap_locked_verts(vertex_remap: PackedInt32Array) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for old_idx in locked_verts.keys():
+		if old_idx >= 0 and old_idx < vertex_remap.size():
+			var ni: int = vertex_remap[old_idx]
+			if ni >= 0:
+				out.append(ni)
+	out.sort()
+	return out
+
+
+# Find the new active-layer index after normalize remapped entries. Falls back
+# to ACTIVE_LAYER_BLENDER if the previously-active Polygon entry was dropped
+# (e.g. it lived entirely on the right half before mirror toggled on).
+func _remap_active_layer(entry_remap: PackedInt32Array, new_polygons: Array,
+		new_kind: PackedByteArray) -> int:
+	if active_layer_index == ACTIVE_LAYER_BLENDER:
+		return ACTIVE_LAYER_BLENDER
+	if active_layer_index < 0 or active_layer_index >= entry_remap.size():
+		return ACTIVE_LAYER_BLENDER
+	var ni: int = entry_remap[active_layer_index]
+	if ni < 0 or ni >= new_polygons.size():
+		return ACTIVE_LAYER_BLENDER
+	# If the remapped entry happens to be a Blender-tagged triangle, the
+	# editor's active-layer model collapses it to ACTIVE_LAYER_BLENDER.
+	if ni < new_kind.size() and new_kind[ni] == LAYER_KIND_BLENDER:
+		return ACTIVE_LAYER_BLENDER
+	return ni
+
+
 func _apply_mirror_state(enabled: bool, axis_x: float) -> void:
 	# Called both via do and undo so the session state and button stay in sync.
 	mirror_enabled = enabled
 	mirror_axis_x = axis_x
 	state_changed.emit(HINT_MIRROR)
+
+
+# Run the mirror normalize as a follow-on commit that merges into the
+# caller's just-committed action (UndoRedo.MERGE_ALL with the same action
+# name). Same-name + within-window + merge-mode collapses the two commits
+# into one undo entry. So:
+#   • DO: caller's writes run, then normalize's writes run — final state
+#     is symmetric.
+#   • UNDO: normalize's undo runs first (reverts to caller's intermediate
+#     state), then caller's undo (reverts to pre-op state). One Ctrl+Z
+#     takes the user all the way back.
+# Fast-paths to a no-op when the just-committed state is already symmetric
+# (drag, nudge, paint with mirror_counterparts → the common case).
+func _normalize_mirror_now(action_name: String) -> void:
+	if _mirror_normalize_in_progress:
+		return
+	if not mirror_enabled or edited_resource == null:
+		return
+	var pol: PackedVector2Array = current_polygon()
+	var polys: Array = current_polygons()
+	var kind: PackedByteArray = layer_kind
+	var colors: PackedColorArray = current_vertex_colors()
+	var uvs: PackedVector2Array = current_uv()
+	if MirrorNormalize.is_already_normalized(
+			pol, polys, kind, colors, uvs, mirror_axis_x, current_default_color()):
+		return
+	_mirror_normalize_in_progress = true
+	var ur := undo_redo
+	ur.create_action(action_name, UndoRedo.MERGE_ALL)
+	_stage_mirror_normalize_into(ur, mirror_axis_x)
+	ur.commit_action()
+	_mirror_normalize_in_progress = false
 
 
 func set_edit_mode(mode: int) -> void:
@@ -615,12 +664,17 @@ func add_polygon_layer() -> void:
 	var new_active: int = new_polygons.size() - 1
 
 	var ur := undo_redo
-	ur.create_action("PolyPlus: Add Poly Layer")
+	var action_name := "PolyPlus: Add Poly Layer"
+	ur.create_action(action_name)
 	stage_polygon_change(ur, new_polygon, old_polygon)
 	stage_polygons_change(ur, new_polygons, old_polygons, new_kind, old_kind)
 	ur.add_do_method(self, "_apply_layer_arrays_state", new_kind, new_active)
 	ur.add_undo_method(self, "_apply_layer_arrays_state", old_kind, old_active)
 	ur.commit_action()
+	# Mirror-normalize follow-up: when Mirror Mode is on, fold a mirrored
+	# counterpart entry into the same undo step via MERGE_ALL.
+	if mirror_enabled:
+		notify_polygon_mutated(action_name)
 
 
 # Called from do/undo of add_polygon_layer (and future layer mutators) so the
@@ -645,9 +699,9 @@ func _apply_layer_arrays_state(new_kind: PackedByteArray, new_active: int) -> vo
 # Which `polygons` entry owns this face index. Returns -1 if the face index
 # is out of range (which shouldn't happen after a successful hit-test).
 func layer_for_face(face_idx: int) -> int:
-	if face_idx < 0 or face_idx >= face_entry.size():
+	if face_idx < 0 or face_idx >= _cache.face_entry.size():
 		return -1
-	return face_entry[face_idx]
+	return _cache.face_entry[face_idx]
 
 
 # Which `polygons` entry owns this edge index. Returns the first owning
@@ -655,9 +709,9 @@ func layer_for_face(face_idx: int) -> int:
 # the vertex-ownership invariant shouldn't allow — resolve to whichever was
 # added first).
 func layer_for_edge(edge_idx: int) -> int:
-	if edge_idx < 0 or edge_idx >= edge_entry.size():
+	if edge_idx < 0 or edge_idx >= _cache.edge_entry.size():
 		return -1
-	return edge_entry[edge_idx]
+	return _cache.edge_entry[edge_idx]
 
 
 # All layers that reference this vertex. Under the vertex-ownership
@@ -825,193 +879,33 @@ func set_absolute_snap_enabled(enabled: bool) -> void:
 
 # ---- Poly-layer outline mutators ----------------------------------------
 
-# Insert a new vertex on the active Polygon layer's outline at world position
-# `world_pos`. The new vertex is spliced between `outline_idx_a` and
-# `outline_idx_b` in the layer's outline list (which are the *outline*
-# positions, not the global vertex indices). One undo step.
-# Returns true on success, false otherwise (no active Polygon layer, or the
-# outline positions are out of range).
 func insert_vertex_on_poly_edge(world_pos: Vector2, outline_idx_a: int) -> bool:
-	if not has_target():
-		return false
-	if active_layer_index < 0:
-		return false
-	if active_layer_index >= layer_kind.size():
-		return false
-	if layer_kind[active_layer_index] != LAYER_KIND_POLYGON:
-		return false
-	var polys: Array = current_polygons()
-	if active_layer_index >= polys.size():
-		return false
-	var entry: Variant = polys[active_layer_index]
-	if not (entry is PackedInt32Array):
-		return false
-	var outline: PackedInt32Array = entry
-	var sz: int = outline.size()
-	if sz < 3 or outline_idx_a < 0 or outline_idx_a >= sz:
-		return false
-
-	var old_polygon: PackedVector2Array = current_polygon()
-	var old_polygons: Array = polys.duplicate(true)
-	var old_colors: PackedColorArray = current_vertex_colors()
-	var old_uv: PackedVector2Array = current_uv()
-	var default_color: Color = current_default_color()
-
-	var new_polygon: PackedVector2Array = old_polygon.duplicate()
-	var new_vertex_idx: int = new_polygon.size()
-	new_polygon.push_back(world_pos)
-
-	var new_colors: PackedColorArray = old_colors.duplicate()
-	while new_colors.size() < old_polygon.size():
-		new_colors.push_back(default_color)
-	new_colors.push_back(default_color)
-
-	var new_uv: PackedVector2Array = old_uv.duplicate()
-	if old_uv.size() > 0:
-		while new_uv.size() < old_polygon.size():
-			new_uv.push_back(Vector2.ZERO)
-		new_uv.push_back(world_pos)
-
-	var new_outline: PackedInt32Array = outline.duplicate()
-	new_outline.insert(outline_idx_a + 1, new_vertex_idx)
-	var new_polygons: Array = old_polygons.duplicate()
-	new_polygons[active_layer_index] = new_outline
-
-	var ur := undo_redo
-	ur.create_action("PolyPlus: Insert Vertex on Edge")
-	stage_polygon_change(ur, new_polygon, old_polygon)
-	stage_polygons_change(ur, new_polygons, old_polygons, layer_kind, layer_kind)
-	if new_colors != old_colors:
-		stage_vertex_colors_change(ur, new_colors, old_colors)
-	if new_uv != old_uv:
-		stage_uv_change(ur, new_uv, old_uv)
-	ur.add_do_method(self, "notify_polygon_mutated")
-	ur.add_undo_method(self, "notify_polygon_mutated")
-	ur.commit_action()
-	return true
+	return PolyOutlineOps.insert_vertex_on_poly_edge(self, world_pos, outline_idx_a)
 
 
-# Remove `vertex_idx` from the active Polygon layer's outline. Drops the vertex
-# from `polygon` only if no other entry references it (vertex-ownership
-# invariant should always hold, but we check defensively). Refuses if the
-# active Polygon layer would shrink below 3 vertices. One undo step.
 func remove_vertex_from_poly_layer(vertex_idx: int) -> bool:
-	if not has_target():
-		return false
-	if active_layer_index < 0:
-		return false
-	if active_layer_index >= layer_kind.size():
-		return false
-	if layer_kind[active_layer_index] != LAYER_KIND_POLYGON:
-		return false
-	var polys: Array = current_polygons()
-	if active_layer_index >= polys.size():
-		return false
-	var entry: Variant = polys[active_layer_index]
-	if not (entry is PackedInt32Array):
-		return false
-	var outline: PackedInt32Array = entry
-	var pos: int = outline.find(vertex_idx)
-	if pos < 0:
-		return false
-	if outline.size() <= 3:
-		return false  # would degenerate the Polygon layer
-
-	var old_polygon: PackedVector2Array = current_polygon()
-	var old_polygons: Array = polys.duplicate(true)
-	var old_colors: PackedColorArray = current_vertex_colors()
-	var old_uv: PackedVector2Array = current_uv()
-
-	var new_outline: PackedInt32Array = outline.duplicate()
-	new_outline.remove_at(pos)
-	var new_polygons: Array = old_polygons.duplicate()
-	new_polygons[active_layer_index] = new_outline
-
-	var still_referenced: bool = false
-	for i in new_polygons.size():
-		var e: Variant = new_polygons[i]
-		if e is PackedInt32Array and (e as PackedInt32Array).has(vertex_idx):
-			still_referenced = true
-			break
-
-	var new_polygon: PackedVector2Array = old_polygon
-	var new_colors: PackedColorArray = old_colors
-	var new_uv: PackedVector2Array = old_uv
-	if not still_referenced:
-		new_polygon = old_polygon.duplicate()
-		new_polygon.remove_at(vertex_idx)
-		new_colors = old_colors.duplicate()
-		if vertex_idx < new_colors.size():
-			new_colors.remove_at(vertex_idx)
-		new_uv = old_uv.duplicate()
-		if vertex_idx < new_uv.size():
-			new_uv.remove_at(vertex_idx)
-		for i in new_polygons.size():
-			var e2: Variant = new_polygons[i]
-			if not (e2 is PackedInt32Array):
-				continue
-			var remapped := PackedInt32Array()
-			for vi in e2 as PackedInt32Array:
-				remapped.push_back(vi - 1 if vi > vertex_idx else vi)
-			new_polygons[i] = remapped
-
-	var ur := undo_redo
-	ur.create_action("PolyPlus: Remove Vertex")
-	stage_polygons_change(ur, new_polygons, old_polygons, layer_kind, layer_kind)
-	if new_polygon != old_polygon:
-		stage_polygon_change(ur, new_polygon, old_polygon)
-		stage_vertex_colors_change(ur, new_colors, old_colors)
-		if new_uv != old_uv:
-			stage_uv_change(ur, new_uv, old_uv)
-	ur.add_do_method(self, "notify_polygon_mutated")
-	ur.add_undo_method(self, "notify_polygon_mutated")
-	ur.commit_action()
-	return true
+	return PolyOutlineOps.remove_vertex_from_poly_layer(self, vertex_idx)
 
 
 # ---- Vertex locking -----------------------------------------------------
+# Thin wrappers around VertexLocking. `_apply_locked_state` stays on the
+# session because EditorUndoRedoManager.add_do_method binds to an instance
+# (the session is the natural callback target).
 
 func is_vertex_locked(i: int) -> bool:
-	return locked_verts.has(i)
+	return VertexLocking.is_locked(self, i)
 
 
 func has_any_unlocked_in(indices: PackedInt32Array) -> bool:
-	for i in indices:
-		if not locked_verts.has(i):
-			return true
-	return false
+	return VertexLocking.has_any_unlocked_in(self, indices)
 
 
-# Toggle the lock state of every index in `indices`. If any are unlocked,
-# this locks them all; otherwise it unlocks them all. One undo step.
 func toggle_locks(indices: PackedInt32Array) -> void:
-	if not has_target() or indices.is_empty():
-		return
-	var locking := has_any_unlocked_in(indices)
-	var new_locked: Dictionary = locked_verts.duplicate()
-	for i in indices:
-		if locking:
-			new_locked[i] = true
-		else:
-			new_locked.erase(i)
-	var new_arr := PackedInt32Array()
-	for k in new_locked.keys():
-		new_arr.push_back(k)
-	new_arr.sort()
-	var prev_arr := PackedInt32Array()
-	for k in locked_verts.keys():
-		prev_arr.push_back(k)
-	prev_arr.sort()
-	var action_name := "PolyPlus: Lock Vertices" if locking else "PolyPlus: Unlock Vertices"
-	var ur := undo_redo
-	ur.create_action(action_name)
-	ur.add_do_property(edited_resource, "locked_verts", new_arr)
-	ur.add_undo_property(edited_resource, "locked_verts", prev_arr)
-	ur.add_do_method(edited_resource, "emit_changed")
-	ur.add_undo_method(edited_resource, "emit_changed")
-	ur.add_do_method(self, "_apply_locked_state", new_arr)
-	ur.add_undo_method(self, "_apply_locked_state", prev_arr)
-	ur.commit_action()
+	VertexLocking.toggle_locks(self, indices)
+
+
+func filter_out_locked(indices: PackedInt32Array) -> PackedInt32Array:
+	return VertexLocking.filter_out_locked(self, indices)
 
 
 func _apply_locked_state(arr: PackedInt32Array) -> void:
@@ -1019,18 +913,6 @@ func _apply_locked_state(arr: PackedInt32Array) -> void:
 	for i in arr:
 		locked_verts[i] = true
 	state_changed.emit(HINT_LOCKED)
-
-
-# Filters out locked indices from a vertex set. Used by drag-move, nudge,
-# and the delete handler so locked verts stay put.
-func filter_out_locked(indices: PackedInt32Array) -> PackedInt32Array:
-	if locked_verts.is_empty():
-		return indices
-	var out := PackedInt32Array()
-	for i in indices:
-		if not locked_verts.has(i):
-			out.push_back(i)
-	return out
 
 
 # ---- Linked / Connected selection ---------------------------------------
@@ -1216,7 +1098,7 @@ func mirror_counterparts(indices: PackedInt32Array, tolerance: float = 1.0,
 	return out
 
 
-func notify_polygon_mutated() -> void:
+func notify_polygon_mutated(action_name: String = "") -> void:
 	# Realign layer_kind to whatever the new polygons array looks like:
 	# preserve tags for entries that survived in place, length-infer for
 	# any new tail entries. Ops that need precise per-index layer_kind
@@ -1229,6 +1111,18 @@ func notify_polygon_mutated() -> void:
 	selected_edges = _filter_selection(selected_edges, edge_count())
 	selected_faces = _filter_selection(selected_faces, face_count())
 	state_changed.emit(HINT_POLYGON_MUTATED)
+	# Mirror Mode: the right half must be an exact mirror of the left.
+	# Most edits preserve symmetry already (drag / nudge clamp + propagate
+	# to the counterpart tick-by-tick) so the check fast-paths to a no-op
+	# via is_already_normalized. When normalize HAS work to do, it stages
+	# its delta into an UndoRedo.MERGE_ALL action with the same name as the
+	# caller's action, so the user's commit + mirror sync collapse to a
+	# single undo step. `action_name` is empty for notify paths that
+	# shouldn't trigger normalize (the emit_changed → _on_edited_resource_changed
+	# bridge during undo / redo, and the add_do_method / add_undo_method
+	# entries inside another in-flight action).
+	if action_name != "" and mirror_enabled and not _mirror_normalize_in_progress:
+		_normalize_mirror_now(action_name)
 
 
 # Realigns the session's `layer_kind` array to the current flat polygons
@@ -1255,133 +1149,10 @@ func _sync_layer_kind_to_polygons() -> void:
 # ---- Cache --------------------------------------------------------------
 
 func _rebuild_cache() -> void:
-	edges = PackedInt32Array()
-	faces = PackedInt32Array()
-	edge_entry = PackedInt32Array()
-	face_entry = PackedInt32Array()
-	edge_is_outline = PackedByteArray()
 	if not has_target():
+		_cache.rebuild(PackedVector2Array(), [], PackedByteArray())
 		return
-	var pts: PackedVector2Array = current_polygon()
-	var n: int = pts.size()
-	if n < 2:
-		return
-
-	var polys: Array = current_polygons()
-	if polys.is_empty():
-		return  # nothing to render until at least one layer entry exists
-
-	# Walk every entry in `polygons` and contribute its edges + faces. The
-	# entry's `layer_kind` decides treatment: Tri entries are 3-vert
-	# triangles; Poly entries are N-vert closed outlines that get
-	# triangulated for face mode. Provenance is recorded alongside.
-	var seen: Dictionary = {}
-	for entry_idx in polys.size():
-		var entry: Variant = polys[entry_idx]
-		if not (entry is PackedInt32Array):
-			continue
-		var arr := entry as PackedInt32Array
-		var sz: int = arr.size()
-		var kind: int = LAYER_KIND_BLENDER
-		if entry_idx < layer_kind.size():
-			kind = layer_kind[entry_idx]
-
-		if kind == LAYER_KIND_BLENDER:
-			if sz != 3:
-				continue
-			var a: int = arr[0]
-			var b: int = arr[1]
-			var c: int = arr[2]
-			if not _in_range(a, n) or not _in_range(b, n) or not _in_range(c, n):
-				continue
-			faces.push_back(a); faces.push_back(b); faces.push_back(c)
-			face_entry.push_back(entry_idx)
-			# Each Blender triangle is its own shape; every side is an outline.
-			_add_edge_unique_with_entry(seen, a, b, entry_idx, true)
-			_add_edge_unique_with_entry(seen, b, c, entry_idx, true)
-			_add_edge_unique_with_entry(seen, c, a, entry_idx, true)
-		else:  # LAYER_KIND_POLYGON — N-vertex closed outline
-			if sz < 3:
-				continue
-			var all_ok: bool = true
-			for vi in arr:
-				if not _in_range(vi, n):
-					all_ok = false
-					break
-			if not all_ok:
-				continue
-			# Outline-loop edges (consecutive pairs, closing the loop).
-			# Build a key-set first so the triangulation pass below can
-			# distinguish "this edge IS part of the outline" from "this edge
-			# is only a diagonal" — even if the triangulator happens to walk
-			# them in a different order than the outline-loop pass.
-			var outline_keys: Dictionary = {}
-			for i in sz:
-				var oa: int = arr[i]
-				var ob: int = arr[(i + 1) % sz]
-				outline_keys[_edge_key(oa, ob)] = true
-				_add_edge_unique_with_entry(seen, oa, ob, entry_idx, true)
-			# Triangulate the outline into face entries. `triangulate_polygon`
-			# returns indices into the sub-point array we pass; remap back to
-			# the global polygon's indices via `arr`.
-			var sub_pts: PackedVector2Array = PackedVector2Array()
-			for vi in arr:
-				sub_pts.push_back(pts[vi])
-			var sub_tri: PackedInt32Array = Geometry2D.triangulate_polygon(sub_pts)
-			var k: int = 0
-			while k + 2 < sub_tri.size():
-				var ta: int = arr[sub_tri[k]]
-				var tb: int = arr[sub_tri[k + 1]]
-				var tc: int = arr[sub_tri[k + 2]]
-				faces.push_back(ta); faces.push_back(tb); faces.push_back(tc)
-				face_entry.push_back(entry_idx)
-				# A triangulator-emitted edge is outline iff it coincides with
-				# a loop segment; otherwise it's a diagonal (inner).
-				_add_edge_unique_with_entry(seen, ta, tb, entry_idx, outline_keys.has(_edge_key(ta, tb)))
-				_add_edge_unique_with_entry(seen, tb, tc, entry_idx, outline_keys.has(_edge_key(tb, tc)))
-				_add_edge_unique_with_entry(seen, tc, ta, entry_idx, outline_keys.has(_edge_key(tc, ta)))
-				k += 3
-
-
-func _add_edge_unique_with_entry(seen: Dictionary, a: int, b: int, entry_idx: int, is_outline: bool) -> void:
-	# Wraps `_add_edge_unique` but also records the owning polygons-entry
-	# index in `edge_entry` (parallel to the new pair appended to `edges`),
-	# and an outline/inner byte in `edge_is_outline`. On dedup, an existing
-	# inner edge is upgraded to outline if the new request flags it outline
-	# (e.g. a Polygon-layer loop edge that also appears as a diagonal in
-	# another layer's triangulation: outline wins).
-	var key := _edge_key(a, b)
-	if seen.has(key):
-		if is_outline:
-			var idx: int = seen[key]
-			if idx >= 0 and idx < edge_is_outline.size():
-				edge_is_outline[idx] = 1
-		return
-	var new_idx: int = edges.size() / 2
-	seen[key] = new_idx
-	edges.push_back(a)
-	edges.push_back(b)
-	edge_entry.push_back(entry_idx)
-	edge_is_outline.push_back(1 if is_outline else 0)
-
-
-func _add_edge_unique(seen: Dictionary, a: int, b: int) -> void:
-	var key := _edge_key(a, b)
-	if seen.has(key):
-		return
-	seen[key] = true
-	edges.push_back(a)
-	edges.push_back(b)
-
-
-static func _edge_key(a: int, b: int) -> String:
-	if a <= b:
-		return "%d_%d" % [a, b]
-	return "%d_%d" % [b, a]
-
-
-static func _in_range(i: int, n: int) -> bool:
-	return i >= 0 and i < n
+	_cache.rebuild(current_polygon(), current_polygons(), layer_kind)
 
 
 static func _filter_selection(sel: PackedInt32Array, count: int) -> PackedInt32Array:
@@ -1419,36 +1190,30 @@ func vertex_count() -> int:
 
 
 func edge_count() -> int:
-	return edges.size() / 2
+	return _cache.edge_count()
 
 
 func face_count() -> int:
-	return faces.size() / 3
+	return _cache.face_count()
 
 
 func edge_endpoints(e: int) -> Vector2i:
-	if e < 0 or e >= edge_count():
-		return Vector2i(-1, -1)
-	return Vector2i(edges[2 * e], edges[2 * e + 1])
+	return _cache.edge_endpoints(e)
 
 
 func face_indices(f: int) -> Vector3i:
-	if f < 0 or f >= face_count():
-		return Vector3i(-1, -1, -1)
-	return Vector3i(faces[3 * f], faces[3 * f + 1], faces[3 * f + 2])
+	return _cache.face_indices(f)
 
 
 func is_outline_edge(e: int) -> bool:
-	if e < 0 or e >= edge_is_outline.size():
-		return false
-	return edge_is_outline[e] != 0
+	return _cache.is_outline_edge(e)
 
 
 func supports_inner_edges() -> bool:
 	# Global "Show edges" toggle: covers every layer edge regardless of
 	# kind (Blender triangle side or Polygon-layer segment, outline or
 	# diagonal). Available whenever the cache has any edges at all.
-	return has_target() and edges.size() > 0
+	return has_target() and _cache.edges.size() > 0
 
 
 func current_selection() -> PackedInt32Array:

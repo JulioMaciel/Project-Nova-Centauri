@@ -82,7 +82,8 @@ static func remove_selected_faces(session) -> bool:
 		polys_new = compact_result.polys
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Remove Triangles")
+	var action_name := "PolyPlus: Remove Triangles"
+	ur.create_action(action_name)
 	session.stage_polygon_change(ur, pts_new, pts_old)
 	session.stage_vertex_colors_change(ur, colors_new, colors_old)
 	if uvs_old.size() > 0:
@@ -90,7 +91,7 @@ static func remove_selected_faces(session) -> bool:
 	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, old_kind)
 	ur.commit_action()
 	session.clear_selection()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -108,7 +109,8 @@ static func compact(session) -> bool:
 		return false  # nothing orphan
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Compact Vertices")
+	var action_name := "PolyPlus: Compact Vertices"
+	ur.create_action(action_name)
 	session.stage_polygon_change(ur, compact_result.pts, pts_old)
 	session.stage_vertex_colors_change(ur, compact_result.colors, colors_old)
 	if uvs_old.size() > 0:
@@ -116,7 +118,7 @@ static func compact(session) -> bool:
 	session.stage_polygons_change(ur, compact_result.polys, polys_old, session.layer_kind, session.layer_kind)
 	ur.commit_action()
 	session.clear_selection()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -203,7 +205,8 @@ static func triangle_cut(session) -> bool:
 		return false
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Triangle Cut")
+	var action_name := "PolyPlus: Triangle Cut"
+	ur.create_action(action_name)
 	session.stage_polygon_change(ur, new_pts, pts_old)
 	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
@@ -211,7 +214,7 @@ static func triangle_cut(session) -> bool:
 	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind)
 	ur.commit_action()
 	session.clear_selection()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -285,7 +288,8 @@ static func merge_selected_verts(session) -> bool:
 		new_polys.append(nt)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Merge Vertices")
+	var action_name := "PolyPlus: Merge Vertices"
+	ur.create_action(action_name)
 	session.stage_polygon_change(ur, new_pts, pts_old)
 	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
@@ -293,7 +297,7 @@ static func merge_selected_verts(session) -> bool:
 	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind)
 	ur.commit_action()
 	session.clear_selection()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -345,14 +349,15 @@ static func split_selected_verts(session) -> bool:
 		return false  # nothing was actually shared
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Split Vertices")
+	var action_name := "PolyPlus: Split Vertices"
+	ur.create_action(action_name)
 	session.stage_polygon_change(ur, new_pts, pts_old)
 	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
 		session.stage_uv_change(ur, new_uvs, uvs_old)
 	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -387,10 +392,11 @@ static func fill_triangle_from_edges(session) -> bool:
 	new_kind.append(session.LAYER_KIND_BLENDER)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Fill Triangle from Edges")
+	var action_name := "PolyPlus: Fill Triangle from Edges"
+	ur.create_action(action_name)
 	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -411,10 +417,11 @@ static func fill_triangle_from_verts(session) -> bool:
 	new_kind.append(session.LAYER_KIND_BLENDER)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Fill Triangle from 3 Verts")
+	var action_name := "PolyPlus: Fill Triangle from 3 Verts"
+	ur.create_action(action_name)
 	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -481,10 +488,11 @@ static func create_edge_chord_split(session) -> bool:
 	new_kind.append(session.LAYER_KIND_POLYGON)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Create Edge (Chord Split)")
+	var action_name := "PolyPlus: Create Edge (Chord Split)"
+	ur.create_action(action_name)
 	session.stage_polygons_change(ur, new_polys, polys, new_kind, session.layer_kind)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -602,7 +610,8 @@ static func _subdivide_triangle_bag(session, pts_old, colors_old, uvs_old, polys
 				new_polys.append(PackedInt32Array([m20, m12, v2]))
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Subdivide Edges")
+	var action_name := "PolyPlus: Subdivide Edges"
+	ur.create_action(action_name)
 	session.stage_polygon_change(ur, new_pts, pts_old)
 	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if have_uvs:
@@ -617,7 +626,7 @@ static func _subdivide_triangle_bag(session, pts_old, colors_old, uvs_old, polys
 		new_kind.append(session.LAYER_KIND_BLENDER if sz == 3 else session.LAYER_KIND_POLYGON)
 	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -675,14 +684,15 @@ static func _subdivide_outline(session, pts_old, colors_old, uvs_old, default_co
 			new_uvs.insert(idx, (ua + ub) * 0.5)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Subdivide Edges")
+	var action_name := "PolyPlus: Subdivide Edges"
+	ur.create_action(action_name)
 	session.stage_polygon_change(ur, new_pts, pts_old)
 	if has_explicit_colors:
 		session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if have_uvs:
 		session.stage_uv_change(ur, new_uvs, uvs_old)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -726,7 +736,8 @@ static func test_seamless(session) -> bool:
 					]))
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Test Seamless")
+	var action_name := "PolyPlus: Test Seamless"
+	ur.create_action(action_name)
 	session.stage_polygon_change(ur, new_pts, pts_old)
 	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
@@ -738,7 +749,7 @@ static func test_seamless(session) -> bool:
 		new_kind.append(session.LAYER_KIND_BLENDER)
 	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 

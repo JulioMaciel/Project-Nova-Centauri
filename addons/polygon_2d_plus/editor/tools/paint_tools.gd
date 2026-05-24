@@ -77,10 +77,11 @@ static func paint_vertices(session, indices: PackedInt32Array, color: Color) -> 
 		return false
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Paint Vertex Colors")
+	var action_name := "PolyPlus: Paint Vertex Colors"
+	ur.create_action(action_name)
 	session.stage_vertex_colors_change(ur, new_colors, old_colors)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	session.record_paint_color_used(color)
 	return true
 

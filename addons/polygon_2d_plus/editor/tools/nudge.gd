@@ -6,6 +6,7 @@ extends RefCounted
 # and the delete-selected handler.
 
 const ALT_STEPS: Array[float] = [0.41, 0.59, 0.0]
+const MirrorNormalize := preload("res://addons/polygon_2d_plus/editor/mirror_normalize.gd")
 
 
 static func apply_nudge(session, direction: Vector2) -> bool:
@@ -76,7 +77,8 @@ static func delete_selected_vertices(session) -> bool:
 			new_kind.append(old_kind[entry_idx] if entry_idx < old_kind.size() else session.LAYER_KIND_BLENDER)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	ur.create_action("PolyPlus: Delete Vertices")
+	var action_name := "PolyPlus: Delete Vertices"
+	ur.create_action(action_name)
 	session.stage_polygon_change(ur, new_pts, pts)
 	session.stage_vertex_colors_change(ur, new_colors, colors)
 	if uvs.size() > 0:
@@ -85,7 +87,7 @@ static func delete_selected_vertices(session) -> bool:
 	ur.commit_action()
 
 	session.clear_selection()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true
 
 
@@ -113,14 +115,23 @@ static func _apply_delta(session, delta: Vector2, action_name: String) -> bool:
 	var mirror_delta := Vector2(-delta.x, delta.y)
 	var step: float = float(session.snap_step())
 	var absolute_snap: bool = session.absolute_snap_enabled
+	var mirror_on: bool = session.mirror_enabled
+	var axis_x: float = session.mirror_axis_x
 	for i in sorted:
 		if processed.has(i):
 			continue
-		new_pts[i] = _snap(pts[i] + delta, step, absolute_snap)
+		var placed: Vector2 = _snap(pts[i] + delta, step, absolute_snap)
+		# Mirror Mode: pin axis verts, block axis crossing.
+		if mirror_on:
+			placed = MirrorNormalize.clamp_to_authoritative_side(pts[i], placed, axis_x)
+		new_pts[i] = placed
 		processed[i] = true
 		var m: int = int(counterparts.get(i, -1))
 		if m >= 0 and m != i and not processed.has(m):
-			new_pts[m] = _snap(pts[m] + mirror_delta, step, absolute_snap)
+			if mirror_on:
+				new_pts[m] = Vector2(2.0 * axis_x - placed.x, placed.y)
+			else:
+				new_pts[m] = _snap(pts[m] + mirror_delta, step, absolute_snap)
 			processed[m] = true
 
 	if new_pts == pts:
@@ -129,5 +140,5 @@ static func _apply_delta(session, delta: Vector2, action_name: String) -> bool:
 	ur.create_action(action_name)
 	session.stage_polygon_change(ur, new_pts, pts)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 	return true

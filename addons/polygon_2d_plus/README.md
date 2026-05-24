@@ -34,10 +34,11 @@ addons/polygon_2d_plus/
     ├── main_screen.gd               # the PolyPlus tab Control: toolbar + canvas + status bar
     ├── canvas_view.gd               # pan / zoom / grid / frame / draw / input pipeline
     ├── edit_session.gd              # shared state (RefCounted); single source of truth
+    ├── mirror_normalize.gd          # pure normalize: left-half authoritative, right-half regenerated
     ├── tools/
     │   ├── marquee.gd               # box-select state machine
     │   ├── drag_move.gd             # drag-move snapshot + commit
-    │   ├── nudge.gd                 # nudge + delete (vertex mode) + cross-axis cancel
+    │   ├── nudge.gd                 # nudge + delete (vertex mode); pins axis verts when Mirror Mode is on
     │   ├── preview_tools.gd         # New Triangle / Stitch / Cut helpers
     │   ├── paint_tools.gd           # paint / paint-avg helpers
     │   └── geometry_ops.gd          # one-shot topology ops (Triangle Cut, Merge, Split,
@@ -94,7 +95,7 @@ rather than greping blindly.
 | change preview-mode (cursor ghost) behavior | [tools/preview_tools.gd](addons/polygon_2d_plus/editor/tools/preview_tools.gd) + the `_update_preview` / `_commit_preview` / `_draw_preview` family in [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) |
 | change Poly-mode edge-insert + RMB-delete | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `insert_vertex_on_poly_edge` / `remove_vertex_from_poly_layer` + `canvas_view.gd` `_update_edge_insert_ghost` / `_draw_edge_insert_ghost` / `_try_rmb_delete_vertex` |
 | change paint / picker behavior | [tools/paint_tools.gd](addons/polygon_2d_plus/editor/tools/paint_tools.gd) + the picker open paths in [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) |
-| change mirror behavior | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `set_mirror_enabled` / `set_mirror_axis_x` / `mirror_counterparts` |
+| change mirror behavior | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `set_mirror_enabled` / `set_mirror_axis_x` / `mirror_counterparts` / `_normalize_mirror_if_needed` / `_stage_mirror_normalize_into`; [mirror_normalize.gd](addons/polygon_2d_plus/editor/mirror_normalize.gd) `build_mirrored_state` / `clamp_to_authoritative_side` / `side_of` |
 | change vertex-lock behavior | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `toggle_locks` / `filter_out_locked` / `is_vertex_locked` |
 | add a one-shot geometry op | drop a static function into [tools/geometry_ops.gd](addons/polygon_2d_plus/editor/tools/geometry_ops.gd), then call `_add_action_button(...)` in [main_screen.gd](addons/polygon_2d_plus/editor/main_screen.gd) — pick the right row builder (`_build_toolbar_shared` for mode-agnostic, `_build_toolbar_tri_only` for Tri-layer ops, `_build_toolbar_poly_only` for Poly-layer ops) |
 | change how a resource / node opens into the editor | [plugin.gd](addons/polygon_2d_plus/plugin.gd) `_handles` / `_edit` / `_on_editor_selection_changed` / `_resolve_art` |
@@ -207,13 +208,28 @@ shortcuts, default values, and exact numbers.
   Alt + MMB opens a ColorPicker bound to the ribbon swatch (no vertex
   change, no undo step).
 - **Mirror Mode**: lives on the `PolyPlusArt` resource
-  (`mirror_enabled` / `mirror_axis_x`). While on, drag / nudge
-  resolve a *mirror counterpart* via `mirror_counterparts(indices)` —
-  the existing vertex closest to `(2·axis − x, y)` within tolerance —
-  and apply the mirrored delta. Drag and nudge refuse to push any
-  vertex across the axis so the mirror invariant can't be corrupted.
-  Triangle-placement previews on the read-only half no-op. The pink
-  axis line is drawn on the canvas overlay.
+  (`mirror_enabled` / `mirror_axis_x`). Authoritative-half model
+  (Blender Mirror Modifier style): the **left half is the editable
+  source of truth**; the right half is an auto-generated exact mirror.
+  Right-half vertices / edges / faces are dimmed and not hoverable /
+  clickable / marquee-selectable. Vertices within EPS of the axis are
+  pinned singletons — they stay on the axis through drag / nudge and
+  are not duplicated.
+  Symmetry is enforced by a post-commit normalize pass
+  ([`mirror_normalize.gd`](addons/polygon_2d_plus/editor/mirror_normalize.gd)).
+  The pass classifies each vertex (LEFT / AXIS / RIGHT), drops the
+  RIGHT side, and regenerates it as the exact mirror of LEFT,
+  spawning reversed-winding mirror entries for every Tri triangle /
+  Polygon layer outline that has at least one LEFT vertex.
+  Commit sites pass their `action_name` to `notify_polygon_mutated`;
+  when Mirror Mode is on and the just-committed state isn't already
+  symmetric, the normalize commits a same-named follow-up action with
+  `UndoRedo.MERGE_ALL` so the merged result is a SINGLE undo entry
+  (one Ctrl+Z reverts user op + mirror sync together). Drag / nudge
+  clamp + propagate to the counterpart tick-by-tick, so symmetry is
+  preserved without any normalize work (fast-path via
+  `is_already_normalized`). The pink axis line is drawn on the
+  canvas overlay.
 - **Vertex locking**: lives on the `PolyPlusArt.locked_verts` field.
   Locked vertices stay put through drag, nudge, and delete;
   `EditSession.toggle_locks(indices)` flips locks in one undo step.

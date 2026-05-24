@@ -6,6 +6,7 @@ const EditSession := preload("res://addons/polygon_2d_plus/editor/edit_session.g
 const GeometryOps := preload("res://addons/polygon_2d_plus/editor/tools/geometry_ops.gd")
 const ShortcutSettingsUI := preload("res://addons/polygon_2d_plus/editor/shortcuts/shortcut_settings_ui.gd")
 const PolyPlusArtScript := preload("res://addons/polygon_2d_plus/nodes/poly_plus_art.gd")
+const ToolbarBuilder := preload("res://addons/polygon_2d_plus/editor/toolbar_builder.gd")
 
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
@@ -23,10 +24,10 @@ const DEFAULT_FRAME_SIZE := 128
 
 var _session: RefCounted = null
 
-var _toolbar_root: VBoxContainer = null     # the vertical stack holding the two rows
+var _toolbar_root: VBoxContainer = null     # the vertical stack holding the three rows
 var _toolbar_row1: HBoxContainer = null     # shared row — always visible while a node is loaded
-var _toolbar_row2: HBoxContainer = null     # mode-specific row — Blender or Polygon subset visible at a time
-var _toolbar: HBoxContainer = null          # pointer to whichever row builder helpers attach to (rebound during _build_toolbar)
+var _toolbar_row2: HBoxContainer = null     # Blender-only row — always visible; widgets disabled when active layer is not Blender
+var _toolbar_row3: HBoxContainer = null     # Polygon-only row — always visible; widgets disabled when active layer is not a Polygon layer
 var _status_label: Label = null
 var _canvas: Control = null
 var _node_label: Label = null
@@ -72,8 +73,9 @@ func _ready() -> void:
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(root)
 
-	# Two-row ribbon. Row 1 is always visible; row 2 swaps its content based
-	# on the active layer kind (Blender layer ↔ Polygon layer) via HINT_ACTIVE_LAYER.
+	# Three-row ribbon. All rows are always visible; the per-layer rows
+	# (Blender, Polygon) get their interactive widgets disabled when the
+	# active layer doesn't match — see _refresh_layer_row_enabled.
 	_toolbar_root = VBoxContainer.new()
 	_toolbar_root.add_theme_constant_override("separation", 2)
 	root.add_child(_toolbar_root)
@@ -85,6 +87,10 @@ func _ready() -> void:
 	_toolbar_row2 = HBoxContainer.new()
 	_toolbar_row2.add_theme_constant_override("separation", 4)
 	_toolbar_root.add_child(_toolbar_row2)
+
+	_toolbar_row3 = HBoxContainer.new()
+	_toolbar_row3.add_theme_constant_override("separation", 4)
+	_toolbar_root.add_child(_toolbar_row3)
 
 	_build_toolbar()
 
@@ -107,352 +113,48 @@ func _ready() -> void:
 
 
 func _build_toolbar() -> void:
-	# Row 1: shared buttons — always visible whenever a node is loaded.
-	_toolbar = _toolbar_row1
-	_build_toolbar_shared()
-	# Row 2: mode-specific. Both Blender and Polygon subsets are built into the same
-	# row; visibility flips on HINT_ACTIVE_LAYER via `_refresh_row2_visibility`.
-	_toolbar = _toolbar_row2
-	_build_toolbar_tri_only()
-	_build_toolbar_poly_only()
-	_refresh_row2_visibility()
+	var builder := ToolbarBuilder.new()
+	builder.build(_toolbar_row1, _toolbar_row2, _toolbar_row3, self)
+	_new_button = builder.new_button
+	_save_button = builder.save_button
+	_save_as_button = builder.save_as_button
+	_mode_buttons = builder.mode_buttons
+	_mode_button_group = builder.mode_button_group
+	_inner_edges_button = builder.inner_edges_button
+	_preview_buttons = builder.preview_buttons
+	_ribbon_picker = builder.ribbon_picker
+	_action_buttons = builder.action_buttons
+	_row_tri_only = builder.row_tri_only
+	_row_poly_only = builder.row_poly_only
+	_action_extra_widgets = builder.action_extra_widgets
+	_mirror_mode_button = builder.mirror_mode_button
+	_blender_layer_button = builder.blender_layer_button
+	_new_polygon_button = builder.new_polygon_button
+	_edge_insert_button = builder.edge_insert_button
+	_settings_button = builder.settings_button
+	_magnet_button = builder.magnet_button
+	_absolute_snap_button = builder.absolute_snap_button
+	_recent_colors_menu = builder.recent_colors_menu
+	_snap_spinbox = builder.snap_spinbox
+	_frame_size_combo = builder.frame_size_combo
+	_node_label = builder.node_label
+	_active_layer_label = builder.active_layer_label
+	_refresh_layer_row_enabled()
 
 
-# ---- Row 1: shared (mode-agnostic) ----
-
-func _build_toolbar_shared() -> void:
-	# File group: New / Save / Save As. New creates an in-memory PolyPlusArt
-	# (no `.tres` yet — Save As writes it out); Save overwrites an existing
-	# `resource_path`; Save As prompts for one regardless.
-	var theme_file := EditorInterface.get_editor_theme()
-	_new_button = Button.new()
-	_new_button.tooltip_text = "New PolyPlusArt: create a blank art resource and load it. Use Save As to write it to disk."
-	if theme_file and theme_file.has_icon("New", "EditorIcons"):
-		_new_button.icon = theme_file.get_icon("New", "EditorIcons")
-	else:
-		_new_button.text = "New"
-	_new_button.pressed.connect(_on_new_pressed)
-	_toolbar.add_child(_new_button)
-
-	_save_button = Button.new()
-	_save_button.tooltip_text = "Save: overwrite the current `.tres` on disk. Disabled until the resource has been Save-As'd at least once."
-	if theme_file and theme_file.has_icon("Save", "EditorIcons"):
-		_save_button.icon = theme_file.get_icon("Save", "EditorIcons")
-	else:
-		_save_button.text = "Save"
-	_save_button.pressed.connect(_on_save_pressed)
-	_toolbar.add_child(_save_button)
-	_action_extra_widgets.append(_save_button)
-
-	_save_as_button = Button.new()
-	_save_as_button.tooltip_text = "Save As: write the current PolyPlusArt to a `.tres` file."
-	if theme_file and theme_file.has_icon("SaveAs", "EditorIcons"):
-		_save_as_button.icon = theme_file.get_icon("SaveAs", "EditorIcons")
-	else:
-		_save_as_button.text = "Save As"
-	_save_as_button.pressed.connect(_on_save_as_pressed)
-	_toolbar.add_child(_save_as_button)
-	_action_extra_widgets.append(_save_as_button)
-
-	_toolbar.add_child(VSeparator.new())
-
-	_mode_button_group = ButtonGroup.new()
-
-	_mode_buttons[MODE_VERTEX] = _add_mode_button(
-		MODE_VERTEX, "EditorPosition", "V", "Vertex mode: select and edit individual vertices (1)"
-	)
-	_mode_buttons[MODE_EDGE] = _add_mode_button(
-		MODE_EDGE, "CurveEdit", "E", "Edge mode: select and edit edges (2)"
-	)
-	_mode_buttons[MODE_FACE] = _add_mode_button(
-		MODE_FACE, "Polygon2D", "F", "Face mode: select and edit triangles (3)"
-	)
-	_mode_buttons[MODE_VERTEX].button_pressed = true
-
-	_toolbar.add_child(VSeparator.new())
-
-	# Active-layer switchers: jump to the (singleton) Blender layer, or append
-	# a brand new Polygon layer and switch the editor to it. Replaces the old
-	# Triangle Bag toggle.
-	_blender_layer_button = Button.new()
-	_blender_layer_button.tooltip_text = "Blender layer: switch the editor to the singleton Blender layer (the union of every free-drawn triangle on this node)."
-	var theme_tri := EditorInterface.get_editor_theme()
-	if theme_tri and theme_tri.has_icon("Polygon2D", "EditorIcons"):
-		_blender_layer_button.icon = theme_tri.get_icon("Polygon2D", "EditorIcons")
-	else:
-		_blender_layer_button.text = "Blender"
-	_blender_layer_button.pressed.connect(_on_blender_layer_pressed)
-	_toolbar.add_child(_blender_layer_button)
-	_action_extra_widgets.append(_blender_layer_button)
-
-	_new_polygon_button = Button.new()
-	_new_polygon_button.tooltip_text = "New Polygon: append a new Polygon layer (auto-triangulated, starter triangle at frame center) and switch the editor to it."
-	var theme_addp := EditorInterface.get_editor_theme()
-	if theme_addp and theme_addp.has_icon("CurveEdit", "EditorIcons"):
-		_new_polygon_button.icon = theme_addp.get_icon("CurveEdit", "EditorIcons")
-	else:
-		_new_polygon_button.text = "New Polygon"
-	_new_polygon_button.pressed.connect(_on_new_polygon_pressed)
-	_toolbar.add_child(_new_polygon_button)
-	_action_extra_widgets.append(_new_polygon_button)
-
-	_toolbar.add_child(VSeparator.new())
-
-	# Paint group.
-	_ribbon_picker = ColorPickerButton.new()
-	_ribbon_picker.custom_minimum_size = Vector2(40, 0)
-	_ribbon_picker.tooltip_text = "Ribbon paint color: used by the Paint and Paint Avg tools"
-	_ribbon_picker.color = Color(1.0, 1.0, 1.0, 1.0)
-	_ribbon_picker.color_changed.connect(_on_ribbon_color_changed)
-	_toolbar.add_child(_ribbon_picker)
-
-	_build_swatch_row()
-
-	_preview_buttons[PREVIEW_PAINT] = _add_preview_button(
-		PREVIEW_PAINT, "Paint", "Paint",
-		"Paint Cursor: LMB paints the hovered vertex/edge/face (or current selection) with the ribbon color (P).")
-	_preview_buttons[PREVIEW_PAINT_AVG] = _add_preview_button(
-		PREVIEW_PAINT_AVG, "Blend", "Avg",
-		"Paint Average: LMB paints the hovered element with the average color of its neighbours.")
-	_preview_buttons[EditSession.PREVIEW_SUBDIVIDE] = _add_preview_button(
-		EditSession.PREVIEW_SUBDIVIDE, "CurveEdit", "SubE",
-		"Subdivide Cursor: LMB inserts a midpoint vertex on the hovered edge (auto-switches to edge mode).")
-
-	_toolbar.add_child(VSeparator.new())
-
-	# Mode-agnostic geometry ops.
-	_add_action_button("Lock", "Lock", "Toggle Lock on the selected vertices (vertex mode). Locked vertices stay put during drag / nudge / delete.",
-		_on_lock_toggle_pressed)
-	_add_action_button("ToolConnect", "Merge", "Merge Vertices: collapse 2+ selected vertices into a single shared vertex (vertex mode)",
-		_on_merge_pressed)
-	_add_action_button("ToolConnect", "Edge", "Create Edge: split the active Polygon layer's outline along the chord between the 2 selected vertices, producing two outlines (vertex mode, Polygon layer, non-adjacent verts).",
-		_on_create_edge_pressed)
-	_add_action_button("CurveEdit", "Subdivide", "Subdivide: insert a midpoint vertex on each selected edge (edge mode). Triangle Bag nodes also split the affected triangles.",
-		_on_subdivide_pressed)
-
-	_mirror_mode_button = Button.new()
-	_mirror_mode_button.toggle_mode = true
-	_mirror_mode_button.tooltip_text = "Mirror Mode: persist mirror metadata on the node (axis defaults to half the frame size)"
-	var theme_mm := EditorInterface.get_editor_theme()
-	if theme_mm and theme_mm.has_icon("MirrorX", "EditorIcons"):
-		_mirror_mode_button.icon = theme_mm.get_icon("MirrorX", "EditorIcons")
-	else:
-		_mirror_mode_button.text = "Mirror"
-	_mirror_mode_button.toggled.connect(_on_mirror_mode_toggled)
-	_toolbar.add_child(_mirror_mode_button)
-
-	_toolbar.add_child(VSeparator.new())
-
-	_node_label = Label.new()
-	_node_label.text = "(none)"
-	_toolbar.add_child(_node_label)
-
-	_active_layer_label = Label.new()
-	_active_layer_label.text = ""
-	_active_layer_label.add_theme_color_override("font_color", Color(0.65, 0.85, 1.0, 1.0))
-	_toolbar.add_child(_active_layer_label)
-
-	_toolbar.add_child(VSeparator.new())
-
-	var frame_label := Label.new()
-	frame_label.text = "Frame:"
-	_toolbar.add_child(frame_label)
-
-	_frame_size_combo = OptionButton.new()
-	for s in FRAME_SIZES:
-		_frame_size_combo.add_item(str(s))
-	_frame_size_combo.select(FRAME_SIZES.find(DEFAULT_FRAME_SIZE))
-	_frame_size_combo.item_selected.connect(_on_frame_size_selected)
-	_toolbar.add_child(_frame_size_combo)
-
-	_toolbar.add_child(VSeparator.new())
-
-	var snap_label := Label.new()
-	snap_label.text = "Snap:"
-	_toolbar.add_child(snap_label)
-
-	_snap_spinbox = SpinBox.new()
-	_snap_spinbox.min_value = 1
-	_snap_spinbox.max_value = 256
-	_snap_spinbox.step = 1
-	_snap_spinbox.value = 1
-	_snap_spinbox.custom_minimum_size = Vector2(56, 0)
-	_snap_spinbox.tooltip_text = "Grid step in world units. Drives both snap and the visible grid. Home/End cycle through 1, 2, 4, 8, 16."
-	_snap_spinbox.value_changed.connect(_on_snap_spinbox_changed)
-	_toolbar.add_child(_snap_spinbox)
-
-	_magnet_button = Button.new()
-	_magnet_button.toggle_mode = true
-	_magnet_button.tooltip_text = "Magnet: while dragging, snap the cursor to nearby existing vertices (overrides grid snap when within range)"
-	var theme_mag := EditorInterface.get_editor_theme()
-	if theme_mag and theme_mag.has_icon("Snap", "EditorIcons"):
-		_magnet_button.icon = theme_mag.get_icon("Snap", "EditorIcons")
-	else:
-		_magnet_button.text = "Magnet"
-	_magnet_button.toggled.connect(_on_magnet_toggled)
-	_toolbar.add_child(_magnet_button)
-
-	_absolute_snap_button = Button.new()
-	_absolute_snap_button.toggle_mode = true
-	_absolute_snap_button.tooltip_text = "Absolute Snap: drag/nudge force every moved vertex onto an absolute grid position (multiple of Snap). When off, only the cursor delta snaps to a multiple, so a vertex at (1,1) moved by 4 lands at (5,5); when on, it lands at (4,4)."
-	var theme_as := EditorInterface.get_editor_theme()
-	if theme_as and theme_as.has_icon("SnapGrid", "EditorIcons"):
-		_absolute_snap_button.icon = theme_as.get_icon("SnapGrid", "EditorIcons")
-	elif theme_as and theme_as.has_icon("Grid", "EditorIcons"):
-		_absolute_snap_button.icon = theme_as.get_icon("Grid", "EditorIcons")
-	else:
-		_absolute_snap_button.text = "Abs"
-	_absolute_snap_button.toggled.connect(_on_absolute_snap_toggled)
-	_toolbar.add_child(_absolute_snap_button)
-
-	_toolbar.add_child(VSeparator.new())
-
-	_settings_button = Button.new()
-	_settings_button.tooltip_text = "Edit keyboard shortcuts"
-	var theme_set := EditorInterface.get_editor_theme()
-	if theme_set and theme_set.has_icon("Tools", "EditorIcons"):
-		_settings_button.icon = theme_set.get_icon("Tools", "EditorIcons")
-	else:
-		_settings_button.text = "Shortcuts"
-	_settings_button.pressed.connect(_on_settings_pressed)
-	_toolbar.add_child(_settings_button)
-
-
-# ---- Row 2 (Blender subset) — visible when active layer is the Blender layer ----
-
-func _build_toolbar_tri_only() -> void:
-	_preview_buttons[PREVIEW_TRI] = _add_preview_button_tri(
-		PREVIEW_TRI, "AutoTriangle", "Tri",
-		"New Triangle: place an equilateral triangle at the cursor (T). Wheel resizes.")
-	_preview_buttons[PREVIEW_TRI_E] = _add_preview_button_tri(
-		PREVIEW_TRI_E, "EditorHandleAdd", "Stitch",
-		"Stitch Triangle: drop a new vertex and stitch a triangle to the nearest edge (Y).")
-	_preview_buttons[PREVIEW_CUT] = _add_preview_button_tri(
-		PREVIEW_CUT, "ActionCut", "Cut",
-		"Cut Triangle: split the hovered triangle from its apex through a point on the closest edge (X). Wheel slides the cut point.")
-
-	_tag_tri_only(_add_separator_to_toolbar())
-
-	_tag_tri_only(_add_action_button_tri("Clear", "Compact", "Compact Vertices: drop orphan vertices not referenced by any triangle (Blender layer only)",
-		_on_compact_pressed))
-	_tag_tri_only(_add_action_button_tri("ToolTriangle", "Tri Cut", "Triangle Cut: duplicate verts so each triangle becomes independent (Blender layer only)",
-		_on_triangle_cut_pressed))
-	_tag_tri_only(_add_action_button_tri("EditAddRemove", "Split", "Split Vertices: duplicate shared selected vertices so each referencing triangle gets its own copy (vertex mode, Blender layer)",
-		_on_split_pressed))
-	_tag_tri_only(_add_action_button_tri("OneWayTile", "Fill V", "Fill Triangle from 3 Verts: 3 selected vertices → new triangle face (vertex mode, Blender layer)",
-		_on_fill_v_pressed))
-	_tag_tri_only(_add_action_button_tri("Bucket", "Fill E", "Fill Triangle from Edges: 3 selected connected edges → new triangle face (edge mode, Blender layer)",
-		_on_fill_e_pressed))
-	_tag_tri_only(_add_action_button_tri("PackedScene", "Seamless", "Test Seamless: duplicate polygon in a 3×3 grid to preview tileability (Blender layer only). Undo to revert.",
-		_on_test_seamless_pressed))
-
-
-# ---- Row 2 (Polygon subset) — visible when active layer is a Polygon layer ----
-
-func _build_toolbar_poly_only() -> void:
-	# Inner Edges toggle is global (acts on every Polygon layer's
-	# triangulation diagonals across the whole canvas), so it stays
-	# visible regardless of which layer is active. We still build it in
-	# row 2 to keep the visibility/refresh plumbing consistent with the
-	# other row-2 buttons, but we deliberately do NOT tag it poly-only.
-	_inner_edges_button = Button.new()
-	_inner_edges_button.toggle_mode = true
-	_inner_edges_button.tooltip_text = "Show layer edges: when on, every edge from every layer (Blender triangle sides + Polygon outlines + triangulation diagonals) is drawn in every mode. When off, only currently-selected / hovered edges remain visible — Alt+2"
-	var theme := EditorInterface.get_editor_theme()
-	if theme and theme.has_icon("EditInternal", "EditorIcons"):
-		_inner_edges_button.icon = theme.get_icon("EditInternal", "EditorIcons")
-	else:
-		_inner_edges_button.text = "Edges"
-	_inner_edges_button.toggled.connect(_on_inner_edges_toggled)
-	_toolbar.add_child(_inner_edges_button)
-
-	# Insert-on-Edge toggle — Godot Polygon2D-style "ghost vertex at the
-	# closest edge point under the cursor; LMB inserts". Lives on the Poly
-	# row because it only operates on the active Polygon layer's outline.
-	_edge_insert_button = Button.new()
-	_edge_insert_button.toggle_mode = true
-	_edge_insert_button.tooltip_text = "Insert on Edge: while on, hovering an edge of the active Polygon layer previews a new vertex at the closest point on the edge; LMB inserts. Right-click on a vertex removes it (active Polygon layer only)."
-	var theme_ie := EditorInterface.get_editor_theme()
-	if theme_ie and theme_ie.has_icon("EditorHandleAdd", "EditorIcons"):
-		_edge_insert_button.icon = theme_ie.get_icon("EditorHandleAdd", "EditorIcons")
-	else:
-		_edge_insert_button.text = "Insert"
-	_edge_insert_button.toggled.connect(_on_edge_insert_toggled)
-	_toolbar.add_child(_edge_insert_button)
-	_tag_poly_only(_edge_insert_button)
-
-
-
-# ---- Row 2 helpers ----
-
-func _add_separator_to_toolbar() -> VSeparator:
-	var sep := VSeparator.new()
-	_toolbar.add_child(sep)
-	return sep
-
-
-func _tag_tri_only(c: Control) -> Control:
-	_row_tri_only.append(c)
-	return c
-
-
-func _tag_poly_only(c: Control) -> Control:
-	_row_poly_only.append(c)
-	return c
-
-
-func _add_action_button_tri(icon_name: String, fallback_text: String, tooltip: String, handler: Callable) -> Button:
-	# Per-Tri-layer action — built into row 2, also tracked in _action_buttons
-	# so the "no node loaded" pass hides it together with the rest.
-	var btn := _add_action_button(icon_name, fallback_text, tooltip, handler)
-	return btn
-
-
-func _add_preview_button_tri(preview_mode: int, icon_name: String, fallback_text: String, tooltip: String) -> Button:
-	# Triangle-placement preview — only meaningful when active layer is Tri.
-	var btn := _add_preview_button(preview_mode, icon_name, fallback_text, tooltip)
-	_tag_tri_only(btn)
-	return btn
-
-
-func _refresh_row2_visibility() -> void:
-	var on_tri: bool = true
+# Toggles the `disabled` flag on the Blender-only / Polygon-only widgets
+# so the row stays visible but greys out when the active layer doesn't
+# match. Non-button widgets (separators) are silently skipped.
+func _refresh_layer_row_enabled() -> void:
+	var on_blender: bool = true
 	if _session != null:
-		on_tri = _session.active_layer_index == EditSession.ACTIVE_LAYER_BLENDER
+		on_blender = _session.active_layer_index == EditSession.ACTIVE_LAYER_BLENDER
 	for c in _row_tri_only:
-		c.visible = on_tri
+		if c is BaseButton:
+			(c as BaseButton).disabled = not on_blender
 	for c in _row_poly_only:
-		c.visible = not on_tri
-
-
-func _add_mode_button(mode: int, icon_name: String, fallback_text: String, tooltip: String) -> Button:
-	var btn := Button.new()
-	btn.toggle_mode = true
-	btn.button_group = _mode_button_group
-	btn.tooltip_text = tooltip
-	var theme := EditorInterface.get_editor_theme()
-	if theme and theme.has_icon(icon_name, "EditorIcons"):
-		btn.icon = theme.get_icon(icon_name, "EditorIcons")
-	else:
-		btn.text = fallback_text
-	btn.pressed.connect(_on_mode_button_pressed.bind(mode))
-	_toolbar.add_child(btn)
-	return btn
-
-
-func _build_swatch_row() -> void:
-	# Single MenuButton — the dropdown lists the recent paint colours as
-	# items with colour-square icons. Click an item to set it as the
-	# current ribbon colour.
-	_recent_colors_menu = MenuButton.new()
-	_recent_colors_menu.tooltip_text = "Recent paint colours (most recent first). Click to reuse one."
-	var theme_rc := EditorInterface.get_editor_theme()
-	if theme_rc and theme_rc.has_icon("ColorPick", "EditorIcons"):
-		_recent_colors_menu.icon = theme_rc.get_icon("ColorPick", "EditorIcons")
-	else:
-		_recent_colors_menu.text = "Recent"
-	_recent_colors_menu.get_popup().id_pressed.connect(_on_swatch_pressed)
-	_toolbar.add_child(_recent_colors_menu)
+		if c is BaseButton:
+			(c as BaseButton).disabled = on_blender
 
 
 func _refresh_swatches() -> void:
@@ -477,38 +179,6 @@ func _on_swatch_pressed(id: int) -> void:
 	var colors: Array = _session.recent_colors
 	if id >= 0 and id < colors.size():
 		_session.set_paint_color(colors[id])
-
-
-func _add_action_button(icon_name: String, fallback_text: String, tooltip: String,
-		handler: Callable) -> Button:
-	# Per-row action button. Row-specific visibility is handled by the
-	# `_row_tri_only` / `_row_poly_only` partitions; the `_action_buttons`
-	# list only tracks the global "no node loaded" hide pass.
-	var btn := Button.new()
-	btn.tooltip_text = tooltip
-	var theme := EditorInterface.get_editor_theme()
-	if theme and theme.has_icon(icon_name, "EditorIcons"):
-		btn.icon = theme.get_icon(icon_name, "EditorIcons")
-	else:
-		btn.text = fallback_text
-	btn.pressed.connect(handler)
-	_toolbar.add_child(btn)
-	_action_buttons.append(btn)
-	return btn
-
-
-func _add_preview_button(preview_mode: int, icon_name: String, fallback_text: String, tooltip: String) -> Button:
-	var btn := Button.new()
-	btn.toggle_mode = true
-	btn.tooltip_text = tooltip
-	var theme := EditorInterface.get_editor_theme()
-	if theme and theme.has_icon(icon_name, "EditorIcons"):
-		btn.icon = theme.get_icon(icon_name, "EditorIcons")
-	else:
-		btn.text = fallback_text
-	btn.toggled.connect(_on_preview_button_toggled.bind(preview_mode))
-	_toolbar.add_child(btn)
-	return btn
 
 
 func bind(session: RefCounted) -> void:
@@ -593,14 +263,12 @@ func _on_target_changed() -> void:
 	# Inner-edges button only relevant for targets where outline/inner distinction exists.
 	if _inner_edges_button != null and _session != null:
 		_inner_edges_button.visible = has_target and _session.supports_inner_edges()
-	# Paint previews always work; their host row is row 1, so just gate on
-	# has_target. Triangle-placement previews are tagged into _row_tri_only
-	# and handled separately by `_refresh_row2_visibility`.
+	# All preview buttons live in always-visible rows; gate them on has_target.
+	# Triangle-placement preview buttons additionally get disabled by
+	# `_refresh_layer_row_enabled` when the active layer isn't Blender.
 	for k in _preview_buttons.keys():
 		var btn: Button = _preview_buttons[k]
-		var is_triangle_btn: bool = k == PREVIEW_TRI or k == PREVIEW_TRI_E or k == PREVIEW_CUT
-		if not is_triangle_btn:
-			btn.visible = has_target
+		btn.visible = has_target
 	if _ribbon_picker != null:
 		_ribbon_picker.visible = has_target
 	# Row 1 action buttons always visible while a target is loaded; row 2 ones
@@ -627,10 +295,10 @@ func _target_display_name() -> String:
 
 
 func _on_session_active_layer_changed() -> void:
-	# Refresh row 2 visibility + the active-layer label whenever the layer
-	# changes or the node changes. Layer-aware visibility composes with the
-	# global "no node loaded" hide pass that `_on_node_changed` ran first.
-	_refresh_row2_visibility()
+	# Refresh per-layer row enabled state + the active-layer label whenever
+	# the layer changes or the node changes. Composes with the global
+	# "no node loaded" hide pass that `_on_node_changed` ran first.
+	_refresh_layer_row_enabled()
 	_refresh_active_layer_label()
 
 

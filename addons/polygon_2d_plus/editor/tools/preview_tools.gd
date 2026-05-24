@@ -205,7 +205,7 @@ static func _commit_triangle_mutation(
 		new_kind.append(session.LAYER_KIND_BLENDER)
 	session.stage_polygons_change(ur, new_polys, old_polys, new_kind, session.layer_kind)
 	ur.commit_action()
-	session.notify_polygon_mutated()
+	session.notify_polygon_mutated(action_name)
 
 
 static func _extend_colors(colors: PackedColorArray, target_size: int) -> PackedColorArray:
