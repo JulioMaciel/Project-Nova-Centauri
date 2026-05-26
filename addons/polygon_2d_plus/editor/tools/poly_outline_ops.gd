@@ -78,6 +78,18 @@ static func insert_vertex_on_poly_edge(session: RefCounted, world_pos: Vector2,
 	# Explicit follow-up with the action name so MERGE_ALL can fold a
 	# mirror-normalize delta into the same undo entry when Mirror Mode is on.
 	session.notify_polygon_mutated(action_name)
+	# Mirror Mode's normalize reshuffles the vertex bag, so `new_vertex_idx`
+	# (captured pre-normalize) may no longer point at the inserted vertex.
+	# Re-locate it by world position on the active layer's outline so the
+	# caller's chained drag-move picks the right vertex.
+	var cur_polygon: PackedVector2Array = session.current_polygon()
+	var cur_polys: Array = session.current_polygons()
+	if session.active_layer_index >= 0 and session.active_layer_index < cur_polys.size():
+		var cur_entry: Variant = cur_polys[session.active_layer_index]
+		if cur_entry is PackedInt32Array:
+			for vi in cur_entry as PackedInt32Array:
+				if vi >= 0 and vi < cur_polygon.size() and cur_polygon[vi].is_equal_approx(world_pos):
+					return vi
 	return new_vertex_idx
 
 
