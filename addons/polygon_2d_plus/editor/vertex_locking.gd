@@ -7,7 +7,7 @@ extends RefCounted
 #
 # `toggle_locks` builds the full undo action; the do/undo callbacks bind
 # to the session's `_apply_locked_state(arr)` method (kept on EditSession
-# because EditorUndoRedoManager needs an instance to call back into).
+# because UndoRedo needs an instance to call back into).
 
 
 static func is_locked(session: RefCounted, i: int) -> bool:

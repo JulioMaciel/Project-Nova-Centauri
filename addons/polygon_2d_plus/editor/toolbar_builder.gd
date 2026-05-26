@@ -2,6 +2,7 @@
 extends RefCounted
 
 const SNAP_STEPS: Array[int] = [1, 2, 4, 8, 16]
+const FRAME_SIZES: Array[int] = [64, 128, 256]
 
 const ACCENT_BLUE := Color(0.32, 0.58, 0.89)
 const ACCENT_PINK := Color(1.0, 0.37, 0.63)
@@ -14,8 +15,10 @@ var mirror_mode_button: Button = null
 var test_seamless_button: Button = null
 var inner_edges_button: Button = null
 var snap_menu: MenuButton = null
+var frame_menu: MenuButton = null
 var settings_button: Button = null
 var help_button: Button = null
+var debug_button: Button = null
 
 var _toolbar: HBoxContainer = null
 var _host: Object = null
@@ -31,7 +34,7 @@ func _build_top_utility_bar() -> void:
 	_toolbar.custom_minimum_size = Vector2(0, 32)
 	_toolbar.add_theme_constant_override("separation", 8)
 
-	new_button = _make_icon_button("New", "New PolyPlusArt")
+	new_button = _make_icon_button("New", "New Art", "Create a new PolyPlusArt resource under res://art/polyplus/")
 	new_button.pressed.connect(Callable(_host, "_on_new_pressed"))
 	_toolbar.add_child(new_button)
 
@@ -59,42 +62,56 @@ func _build_top_utility_bar() -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_toolbar.add_child(spacer)
 
-	mirror_mode_button = _make_chip_button("Mirror", "Mirror Mode", ACCENT_PINK)
+	mirror_mode_button = _make_chip_button("Mirror Mode", "Mirror the left half onto the right; left side is the editable source, right side regenerates automatically", ACCENT_PINK)
 	mirror_mode_button.toggle_mode = true
 	mirror_mode_button.toggled.connect(Callable(_host, "_on_mirror_mode_toggled"))
 	_toolbar.add_child(mirror_mode_button)
 
-	test_seamless_button = _make_chip_button("Seamless", "Test Seamless", TEXT_DIM)
+	test_seamless_button = _make_chip_button("Seamless Test", "Tile the art repeatedly on the canvas to verify edges line up for seamless use", TEXT_DIM)
 	test_seamless_button.toggle_mode = true
 	test_seamless_button.toggled.connect(Callable(_host, "_on_test_seamless_toggled"))
 	_toolbar.add_child(test_seamless_button)
 
 	snap_menu = MenuButton.new()
 	snap_menu.text = "Snap 1"
-	snap_menu.tooltip_text = "Grid snap step"
+	snap_menu.tooltip_text = "Grid snap step, in pixels"
 	snap_menu.flat = false
 	for i in SNAP_STEPS.size():
 		snap_menu.get_popup().add_item("Snap %d" % SNAP_STEPS[i], SNAP_STEPS[i])
 	snap_menu.get_popup().id_pressed.connect(Callable(_host, "_on_snap_menu_id_pressed"))
 	_toolbar.add_child(snap_menu)
 
-	inner_edges_button = _make_chip_button("Edges", "Show layer edges", ACCENT_BLUE)
+	frame_menu = MenuButton.new()
+	frame_menu.text = "Frame 128"
+	frame_menu.tooltip_text = "Canvas frame size, in pixels"
+	frame_menu.flat = false
+	for i in FRAME_SIZES.size():
+		frame_menu.get_popup().add_item("Frame %d" % FRAME_SIZES[i], FRAME_SIZES[i])
+	frame_menu.get_popup().id_pressed.connect(Callable(_host, "_on_frame_menu_id_pressed"))
+	_toolbar.add_child(frame_menu)
+
+	inner_edges_button = _make_chip_button("Layer Outlines", "Show the outline of each Polygon layer on the canvas", ACCENT_BLUE)
 	inner_edges_button.toggle_mode = true
 	inner_edges_button.toggled.connect(Callable(_host, "_on_inner_edges_toggled"))
 	_toolbar.add_child(inner_edges_button)
 
 	_toolbar.add_child(VSeparator.new())
 
-	settings_button = _make_icon_button("Tools", "Edit keyboard shortcuts")
+	debug_button = _make_chip_button("Record Debug Log", "Debug Mode: append a JSONL snapshot of the PolyPlusArt to res://addons/polygon_2d_plus/debug_logs/ after every committed action (including undo/redo). Use to reproduce a bug, then hand the file to the AI agent. Auto-disables on art swap.", ACCENT_PINK)
+	debug_button.toggle_mode = true
+	debug_button.toggled.connect(Callable(_host, "_on_debug_toggled"))
+	_toolbar.add_child(debug_button)
+
+	settings_button = _make_icon_button("Tools", "Shortcuts", "Edit keyboard shortcuts")
 	settings_button.pressed.connect(Callable(_host, "_on_settings_pressed"))
 	_toolbar.add_child(settings_button)
 
-	help_button = _make_icon_button("Help", "Help")
+	help_button = _make_icon_button("Help", "Help", "Open the PolyPlus help / documentation")
 	help_button.pressed.connect(Callable(_host, "_on_help_pressed"))
 	_toolbar.add_child(help_button)
 
 
-func _make_icon_button(icon_name: String, tooltip: String) -> Button:
+func _make_icon_button(icon_name: String, label: String, tooltip: String) -> Button:
 	var btn := Button.new()
 	btn.flat = true
 	btn.tooltip_text = tooltip
@@ -103,7 +120,7 @@ func _make_icon_button(icon_name: String, tooltip: String) -> Button:
 	if theme and theme.has_icon(icon_name, "EditorIcons"):
 		btn.icon = theme.get_icon(icon_name, "EditorIcons")
 	else:
-		btn.text = tooltip.substr(0, 1)
+		btn.text = label
 	return btn
 
 
@@ -111,7 +128,7 @@ func _make_chip_button(text: String, tooltip: String, accent: Color) -> Button:
 	var btn := Button.new()
 	btn.text = text
 	btn.tooltip_text = tooltip
-	btn.custom_minimum_size = Vector2(88, 28)
+	btn.custom_minimum_size = Vector2(124, 28)
 	btn.add_theme_color_override("font_color", accent)
 	btn.add_theme_color_override("font_pressed_color", accent)
 	return btn

@@ -24,7 +24,12 @@ static func default_triangle_pts(center: Vector2, size: float = DEFAULT_TRIANGLE
 	])
 
 
-# ---- Face-mode Delete: drop selected triangles, then clean orphans ------
+# ---- Face-mode Delete: drop selected entries, then clean orphans --------
+# Blender-tagged faces drop their owning 3-vert entry; Polygon-tagged faces
+# drop the whole polygon entry (selecting any of its triangulated faces
+# counts as selecting the polygon). Orphan vertices left by either kind of
+# drop are always compacted — the vertex-ownership invariant guarantees
+# unreferenced verts belonged exclusively to the dropped entry.
 
 static func remove_selected_faces(session) -> bool:
 	if not session.has_target():
@@ -34,23 +39,22 @@ static func remove_selected_faces(session) -> bool:
 	if session.selected_faces.is_empty():
 		return false
 
-	# Translate cache face-indices back to polygons-entry indices via the
-	# face_entry provenance map (Stage 3). Restrict to Tri-tagged entries —
-	# Remove Tri shouldn't drop Poly outlines (those have a dedicated path).
 	var polys_old: Array = session.current_polygons()
 	var old_kind: PackedByteArray = session.layer_kind
 	var entries_to_drop: Dictionary = {}
+	var dropped_polygon_layer: bool = false
 	for f in session.selected_faces:
 		var entry_idx: int = session.layer_for_face(int(f))
 		if entry_idx < 0 or entry_idx >= polys_old.size():
 			continue
-		if entry_idx < old_kind.size() and old_kind[entry_idx] != session.LAYER_KIND_BLENDER:
+		if entries_to_drop.has(entry_idx):
 			continue
 		entries_to_drop[entry_idx] = true
+		if entry_idx < old_kind.size() and old_kind[entry_idx] == session.LAYER_KIND_POLYGON:
+			dropped_polygon_layer = true
 	if entries_to_drop.is_empty():
 		return false
 
-	# Build the new polygons + layer_kind arrays by skipping dropped indices.
 	var polys_new: Array = []
 	var new_kind := PackedByteArray()
 	for i in polys_old.size():
@@ -65,30 +69,104 @@ static func remove_selected_faces(session) -> bool:
 			var sz: int = (entry as PackedInt32Array).size() if entry is PackedInt32Array else 0
 			new_kind.append(session.LAYER_KIND_BLENDER if sz == 3 else session.LAYER_KIND_POLYGON)
 
-	# Tri-only path: drop orphan vertices left behind by the removed
-	# triangles (matches the old behaviour for Triangle Bag nodes).
 	var pts_old: PackedVector2Array = session.current_polygon()
 	var colors_old: PackedColorArray = session.current_vertex_colors()
 	var uvs_old: PackedVector2Array = session.current_uv()
-	var pts_new: PackedVector2Array = pts_old
-	var colors_new: PackedColorArray = colors_old
-	var uvs_new: PackedVector2Array = uvs_old
+	var compact_result := _compact_using_polys(pts_old, colors_old, uvs_old, polys_new)
+	var pts_new: PackedVector2Array = compact_result.pts
+	var colors_new: PackedColorArray = compact_result.colors
+	var uvs_new: PackedVector2Array = compact_result.uvs
+	polys_new = compact_result.polys
 
-	if session.is_triangle_bag():
-		var compact_result := _compact_using_polys(pts_old, colors_old, uvs_old, polys_new)
-		pts_new = compact_result.pts
-		colors_new = compact_result.colors
-		uvs_new = compact_result.uvs
-		polys_new = compact_result.polys
+	# Active-layer remap. If the active polygon entry was dropped, fall back
+	# to the Blender layer; otherwise shift the index past any preceding drops.
+	var old_active: int = session.active_layer_index
+	var new_active: int = old_active
+	if old_active != session.ACTIVE_LAYER_BLENDER:
+		if entries_to_drop.has(old_active):
+			new_active = session.ACTIVE_LAYER_BLENDER
+		else:
+			var shift: int = 0
+			for di in entries_to_drop.keys():
+				if int(di) < old_active:
+					shift += 1
+			new_active = old_active - shift
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	var action_name := "PolyPlus: Remove Triangles"
+	var action_name := "PolyPlus: Remove Polygons" if dropped_polygon_layer else "PolyPlus: Remove Triangles"
 	ur.create_action(action_name)
 	session.stage_polygon_change(ur, pts_new, pts_old)
 	session.stage_vertex_colors_change(ur, colors_new, colors_old)
 	if uvs_old.size() > 0:
 		session.stage_uv_change(ur, uvs_new, uvs_old)
 	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, old_kind)
+	if new_active != old_active:
+		ur.add_do_method(session, "_apply_layer_arrays_state", new_kind, new_active)
+		ur.add_undo_method(session, "_apply_layer_arrays_state", old_kind, old_active)
+	ur.commit_action()
+	session.clear_selection()
+	session.notify_polygon_mutated(action_name)
+	return true
+
+
+# ---- Layer Delete: drop a single Polygon layer entry + its verts -------
+# Refuses on the Blender layer (the singleton can't be removed) and on
+# invalid indices. Vertices exclusive to the dropped entry are compacted
+# out (the vertex-ownership invariant guarantees no other entry refers to
+# them). Active-layer falls back to the Blender layer when the active
+# entry was the one removed; otherwise it shifts past the gap.
+
+static func remove_polygon_layer(session, layer_index: int) -> bool:
+	if not session.has_target():
+		return false
+	if layer_index < 0 or layer_index >= session.layer_kind.size():
+		return false
+	if session.layer_kind[layer_index] != session.LAYER_KIND_POLYGON:
+		return false
+
+	var polys_old: Array = session.current_polygons()
+	var old_kind: PackedByteArray = session.layer_kind
+	var pts_old: PackedVector2Array = session.current_polygon()
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
+
+	var polys_new: Array = []
+	var new_kind := PackedByteArray()
+	for i in polys_old.size():
+		if i == layer_index:
+			continue
+		polys_new.append(polys_old[i])
+		if i < old_kind.size():
+			new_kind.append(old_kind[i])
+		else:
+			var entry: Variant = polys_old[i]
+			var sz: int = (entry as PackedInt32Array).size() if entry is PackedInt32Array else 0
+			new_kind.append(session.LAYER_KIND_BLENDER if sz == 3 else session.LAYER_KIND_POLYGON)
+
+	var compact_result := _compact_using_polys(pts_old, colors_old, uvs_old, polys_new)
+	var pts_new: PackedVector2Array = compact_result.pts
+	var colors_new: PackedColorArray = compact_result.colors
+	var uvs_new: PackedVector2Array = compact_result.uvs
+	polys_new = compact_result.polys
+
+	var old_active: int = session.active_layer_index
+	var new_active: int = old_active
+	if old_active == layer_index:
+		new_active = session.ACTIVE_LAYER_BLENDER
+	elif old_active > layer_index:
+		new_active = old_active - 1
+
+	var ur: EditorUndoRedoManager = session.undo_redo
+	var action_name := "PolyPlus: Remove Polygon Layer"
+	ur.create_action(action_name)
+	session.stage_polygon_change(ur, pts_new, pts_old)
+	session.stage_vertex_colors_change(ur, colors_new, colors_old)
+	if uvs_old.size() > 0:
+		session.stage_uv_change(ur, uvs_new, uvs_old)
+	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, old_kind)
+	if new_active != old_active:
+		ur.add_do_method(session, "_apply_layer_arrays_state", new_kind, new_active)
+		ur.add_undo_method(session, "_apply_layer_arrays_state", old_kind, old_active)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated(action_name)

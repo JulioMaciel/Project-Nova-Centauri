@@ -76,12 +76,7 @@ func start(session: RefCounted) -> bool:
 		return false
 	_undo_redo_obj = _resolve_undo_redo(_recorded_art)
 	_last_version = _undo_redo_obj.get_version() if _undo_redo_obj != null else 0
-	_write_entry({
-		"event": "started",
-		"timestamp": Time.get_datetime_string_from_system(true),
-		"art_path": _recorded_art.resource_path,
-		"art_name": art_name,
-	})
+	_write_entry(_build_header(art_name))
 	_write_snapshot("(initial)")
 	if not _session.state_changed.is_connected(_on_state_changed):
 		_session.state_changed.connect(_on_state_changed)
@@ -189,6 +184,47 @@ func _serialize_session_context() -> Dictionary:
 		"selected_vertices": Array(_session.selected_vertices),
 		"selected_edges": Array(_session.selected_edges),
 		"selected_faces": Array(_session.selected_faces),
+	}
+
+
+func _build_header(art_name: String) -> Dictionary:
+	return {
+		"event": "header",
+		"format": "polygon_2d_plus_debug_log/v1",
+		"timestamp": Time.get_datetime_string_from_system(true),
+		"art_path": _recorded_art.resource_path,
+		"art_name": art_name,
+		"produced_by": "addons/polygon_2d_plus (Godot editor addon) — debug_recorder.gd",
+		"purpose": "Captures every committed user action in the PolyPlus editor as a full PolyPlusArt snapshot, so an AI agent can reproduce a bug the user observed without further explanation.",
+		"how_to_read": "JSONL — one JSON object per line. The user toggled Debug Mode on, performed a sequence of actions ending with the bug symptom, then toggled off. Walk the snapshots in order; each one is the FULL art state AFTER the action ran. Diff consecutive 'art' fields to see what each action changed. The bug-causing transition is almost always in the last 1-3 snapshots. The action_name on each snapshot maps directly to a notify_polygon_mutated call in the addon's source — grep for it to find the code path.",
+		"action_labels": {
+			"(initial)": "Starting state before the user did anything in this recording.",
+			"(undo)": "EditorUndoRedoManager undo — version went down vs previous snapshot.",
+			"(redo)": "EditorUndoRedoManager redo — version went up vs previous snapshot.",
+			"(replay)": "Resource.changed re-entry without a version change. Usually a same-state re-emit.",
+			"PolyPlus: <name>": "Real user action; the string is the action_name from create_action / notify_polygon_mutated. Examples: 'PolyPlus: Drag Move', 'PolyPlus: Paint', 'PolyPlus: Toggle Mirror Mode'.",
+		},
+		"art_schema": {
+			"polygon": "Array of [x, y] — the vertex bag. Index into this array via the layer entries below.",
+			"vertex_colors": "Array of [r, g, b, a] — one per vertex, parallel to polygon.",
+			"uv": "Array of [u, v] — one per vertex, parallel to polygon.",
+			"blender_layer": "Array of [vi, vj, vk] — each entry is one 3-vertex triangle in the singleton Blender layer.",
+			"polygon_layers": "Array of [vi, vj, ...] — each entry is one N-vertex closed Polygon-layer outline (auto-triangulated by the engine).",
+			"locked_verts": "Array of vertex indices pinned by the user (immune to drag/nudge/delete).",
+			"frame_size": "Authoring frame edge length in pixels (square).",
+			"mirror_enabled": "If true, the right half of the frame is an auto-mirror of the left.",
+			"mirror_axis_x": "X coordinate of the mirror axis (in frame-local px).",
+		},
+		"session_schema": {
+			"edit_mode": "0 = vertex, 1 = edge, 2 = face — the editor's current selection mode.",
+			"active_layer_index": "-1 = Blender layer; >= 0 = index into polygon_layers.",
+			"selected_vertices/edges/faces": "Indices in the active mode's element list. Selection set the user had at commit time.",
+		},
+		"events": {
+			"header": "This object — exactly one, first line.",
+			"snapshot": "A captured state. Fields: action (string), art (dict matching art_schema), session (dict matching session_schema).",
+			"stopped": "Last line of a clean recording. Fields: reason — one of 'user_toggle', 'resource_swap', 'resource_cleared', 'size_cap'.",
+		},
 	}
 
 

@@ -13,15 +13,19 @@ const MODE_VERTEX := 0
 const MODE_EDGE := 1
 const MODE_FACE := 2
 
+# Auto-switch targets used by `_ensure_context` so toolbar buttons stay
+# always-enabled and just bring the session into the right context on click.
+const REQ_MODE_ANY := -1
+const REQ_LAYER_ANY := 0
+const REQ_LAYER_BLENDER := 1
+const REQ_LAYER_POLYGON := 2
+
 const PREVIEW_NONE := 0
 const PREVIEW_TRI := 1
 const PREVIEW_TRI_E := 2
 const PREVIEW_CUT := 3
 const PREVIEW_PAINT := 4
 const PREVIEW_PAINT_AVG := 5
-
-const FRAME_SIZES: Array[int] = [64, 128, 256]
-const DEFAULT_FRAME_SIZE := 128
 
 const STATUS_BG := Color(0.12, 0.12, 0.15, 1.0)
 const STATUS_TEXT := Color(0.62, 0.62, 0.66, 1.0)
@@ -54,6 +58,7 @@ var _shortcuts_window: Window = null
 var _magnet_button: Button = null
 var _absolute_snap_button: Button = null
 var _snap_menu: MenuButton = null
+var _frame_menu: MenuButton = null
 
 var _last_autosave_msec: int = 0
 var _autosave_in_progress: bool = false
@@ -116,7 +121,9 @@ func _build_toolbar() -> void:
 	_mirror_mode_button = _toolbar_builder.mirror_mode_button
 	_test_seamless_button = _toolbar_builder.test_seamless_button
 	_snap_menu = _toolbar_builder.snap_menu
+	_frame_menu = _toolbar_builder.frame_menu
 	_settings_button = _toolbar_builder.settings_button
+	_debug_button = _toolbar_builder.debug_button
 
 
 func _build_floating_panels() -> void:
@@ -170,6 +177,7 @@ func _wire_session() -> void:
 		_session.state_changed.connect(_on_session_state_changed)
 	_on_target_changed()
 	_on_snap_changed(_session.snap_step())
+	_on_frame_size_changed(_session.frame_size)
 	_on_mode_changed(_session.edit_mode)
 	_on_inner_edges_changed(_session.show_inner_edges)
 	_on_preview_changed(_session.preview_mode)
@@ -193,6 +201,7 @@ func _on_session_state_changed(hint: StringName) -> void:
 		&"snap":
 			_on_snap_changed(_session.snap_step())
 		&"frame_size":
+			_on_frame_size_changed(_session.frame_size)
 			_refresh_status_strip()
 		&"mode":
 			_on_mode_changed(_session.edit_mode)
@@ -246,6 +255,8 @@ func _on_target_changed() -> void:
 		_test_seamless_button.visible = has_target
 	if _inner_edges_button != null:
 		_inner_edges_button.visible = has_target and _session.supports_inner_edges()
+	if _debug_button != null:
+		_debug_button.visible = has_target
 	_on_session_active_layer_changed()
 	_refresh_floating_panels()
 	_refresh_status_strip()
@@ -301,9 +312,14 @@ func _on_preview_changed(_mode: int) -> void:
 	_refresh_floating_panels()
 
 
-func _on_frame_size_selected(idx: int) -> void:
+func _on_frame_menu_id_pressed(id: int) -> void:
 	if _session != null:
-		_session.set_frame_size(FRAME_SIZES[idx])
+		_session.set_frame_size(id)
+
+
+func _on_frame_size_changed(size: int) -> void:
+	if _frame_menu != null:
+		_frame_menu.text = "Frame %d" % size
 
 
 func _on_mode_button_pressed(mode: int) -> void:
@@ -347,9 +363,7 @@ func _on_session_mirror_changed(enabled: bool, _axis_x: float) -> void:
 
 
 func _on_lock_toggle_pressed() -> void:
-	if _session == null or not _session.has_target():
-		return
-	if _session.edit_mode != MODE_VERTEX:
+	if not _ensure_context(MODE_VERTEX, REQ_LAYER_ANY):
 		return
 	var indices: PackedInt32Array = _session.selected_vertices.duplicate()
 	if indices.is_empty():
@@ -358,33 +372,39 @@ func _on_lock_toggle_pressed() -> void:
 
 
 func _on_compact_pressed() -> void:
-	if _session != null:
-		GeometryOps.compact(_session)
+	if not _ensure_context(REQ_MODE_ANY, REQ_LAYER_BLENDER):
+		return
+	GeometryOps.compact(_session)
 
 
 func _on_fill_v_pressed() -> void:
-	if _session != null:
-		GeometryOps.fill_triangle_from_verts(_session)
+	if not _ensure_context(MODE_VERTEX, REQ_LAYER_BLENDER):
+		return
+	GeometryOps.fill_triangle_from_verts(_session)
 
 
 func _on_fill_e_pressed() -> void:
-	if _session != null:
-		GeometryOps.fill_triangle_from_edges(_session)
+	if not _ensure_context(MODE_EDGE, REQ_LAYER_BLENDER):
+		return
+	GeometryOps.fill_triangle_from_edges(_session)
 
 
 func _on_merge_pressed() -> void:
-	if _session != null:
-		GeometryOps.merge_selected_verts(_session)
+	if not _ensure_context(MODE_VERTEX, REQ_LAYER_ANY):
+		return
+	GeometryOps.merge_selected_verts(_session)
 
 
 func _on_split_pressed() -> void:
-	if _session != null:
-		GeometryOps.split_selected_verts(_session)
+	if not _ensure_context(MODE_VERTEX, REQ_LAYER_BLENDER):
+		return
+	GeometryOps.split_selected_verts(_session)
 
 
 func _on_triangle_cut_pressed() -> void:
-	if _session != null:
-		GeometryOps.triangle_cut(_session)
+	if not _ensure_context(REQ_MODE_ANY, REQ_LAYER_BLENDER):
+		return
+	GeometryOps.triangle_cut(_session)
 
 
 func _on_test_seamless_toggled(pressed: bool) -> void:
@@ -398,13 +418,15 @@ func _on_session_test_seamless_changed(enabled: bool) -> void:
 
 
 func _on_subdivide_pressed() -> void:
-	if _session != null:
-		GeometryOps.subdivide_selected_edges(_session)
+	if not _ensure_context(MODE_EDGE, REQ_LAYER_ANY):
+		return
+	GeometryOps.subdivide_selected_edges(_session)
 
 
 func _on_create_edge_pressed() -> void:
-	if _session != null:
-		GeometryOps.create_edge_chord_split(_session)
+	if not _ensure_context(MODE_VERTEX, REQ_LAYER_POLYGON):
+		return
+	GeometryOps.create_edge_chord_split(_session)
 
 
 func _on_new_pressed() -> void:
@@ -420,6 +442,7 @@ func _on_new_pressed() -> void:
 	if saved == null:
 		push_error("[PolyPlus] new-file reload failed for %s" % path)
 		return
+	_mark_resource_saved(saved)
 	_session.set_resource(saved)
 	var fs := EditorInterface.get_resource_filesystem()
 	if fs != null:
@@ -458,8 +481,25 @@ func _autosave_current() -> void:
 	var fs := EditorInterface.get_resource_filesystem()
 	if fs != null:
 		fs.update_file(art.resource_path)
+	_mark_resource_saved(art)
 	_last_autosave_msec = Time.get_ticks_msec()
 	_refresh_status_strip()
+
+
+func flush_autosave_for_shutdown() -> void:
+	_autosave_current()
+	if _session != null and _session.has_target():
+		_mark_resource_saved(_session.edited_resource)
+
+
+func _mark_resource_saved(art: Resource) -> void:
+	# No-op since the plugin moved off EditorUndoRedoManager (see plugin.gd):
+	# the editor no longer tracks our resource as "edited", so there's nothing
+	# to clear. Kept as a hook in case Godot ever exposes set_object_edited.
+	if art == null:
+		return
+	if EditorInterface.has_method("set_object_edited"):
+		EditorInterface.call("set_object_edited", art, false)
 
 
 func _on_canvas_host_action_requested(action: String) -> void:
@@ -491,8 +531,50 @@ func _on_mirror_mode_toggled(pressed: bool) -> void:
 
 
 func _on_edge_insert_toggled(pressed: bool) -> void:
-	if _session != null:
-		_session.set_poly_edge_insert_enabled(pressed)
+	if _session == null:
+		return
+	# Insert-on-edge is Polygon-layer-only: turning it ON from the Blender
+	# layer auto-switches to a Polygon layer; turning OFF never switches.
+	if pressed and not _ensure_context(REQ_MODE_ANY, REQ_LAYER_POLYGON):
+		return
+	_session.set_poly_edge_insert_enabled(pressed)
+
+
+func _ensure_context(required_mode: int, required_layer: int) -> bool:
+	# Bring the session into the (mode, active-layer) context an op needs
+	# before the op runs. Toolbar buttons no longer disable themselves
+	# based on mode/layer — they call here so clicking always either
+	# performs the op or switches into the context where it can.
+	if _session == null or not _session.has_target():
+		return false
+	if required_layer == REQ_LAYER_BLENDER:
+		if _session.active_layer_index != EditSession.ACTIVE_LAYER_BLENDER:
+			_session.set_active_layer(EditSession.ACTIVE_LAYER_BLENDER)
+	elif required_layer == REQ_LAYER_POLYGON:
+		if _session.active_layer_index == EditSession.ACTIVE_LAYER_BLENDER:
+			var target := _find_first_polygon_layer()
+			if target < 0:
+				# No Polygon layer exists yet — add_polygon_layer activates the new one.
+				_session.add_polygon_layer()
+			else:
+				_session.set_active_layer(target)
+	if required_mode != REQ_MODE_ANY and _session.edit_mode != required_mode:
+		_session.set_edit_mode(required_mode)
+	return true
+
+
+func _find_first_polygon_layer() -> int:
+	var polys: Array = _session.current_polygons()
+	var kinds: PackedByteArray = _session.layer_kind
+	for i in polys.size():
+		if i >= kinds.size():
+			break
+		if kinds[i] != EditSession.LAYER_KIND_POLYGON:
+			continue
+		if _session.is_mirror_entry(i):
+			continue
+		return i
+	return -1
 
 
 func _on_session_edge_insert_changed(enabled: bool) -> void:
@@ -516,6 +598,18 @@ func _on_new_polygon_pressed() -> void:
 	if _session == null or not _session.has_target():
 		return
 	_session.add_polygon_layer()
+
+
+func _on_layer_delete_pressed(layer_index: int) -> void:
+	if _session == null or not _session.has_target():
+		return
+	GeometryOps.remove_polygon_layer(_session, layer_index)
+
+
+func _on_layer_reorder_requested(from_flat_idx: int, to_flat_idx: int) -> void:
+	if _session == null or not _session.has_target():
+		return
+	_session.reorder_polygon_layer(from_flat_idx, to_flat_idx)
 
 
 func _on_magnet_toggled(pressed: bool) -> void:

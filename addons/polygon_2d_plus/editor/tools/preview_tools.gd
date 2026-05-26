@@ -51,6 +51,15 @@ static func commit_new_triangle(session, world_center: Vector2, size: float) -> 
 	return true
 
 
+# ---- Tri Poly : new Polygon layer pre-seeded as a triangle --------------
+
+static func commit_new_poly_triangle(session, world_center: Vector2, size: float) -> bool:
+	if not session.has_target():
+		return false
+	session.add_polygon_layer(world_center, size)
+	return true
+
+
 # ---- Y : stitch new vertex into existing edge ---------------------------
 
 static func find_nearest_edge_world(session, world_pos: Vector2, max_world_dist: float) -> int:

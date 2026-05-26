@@ -29,6 +29,7 @@ const PREVIEW_CUT := 3
 const PREVIEW_PAINT := 4
 const PREVIEW_PAINT_AVG := 5
 const PREVIEW_SUBDIVIDE := 6
+const PREVIEW_TRI_POLY := 7
 
 const PREVIEW_GHOST_FILL := Color(0.3, 0.7, 1.0, 0.25)
 const PREVIEW_GHOST_OUTLINE := Color(0.3, 0.7, 1.0, 0.95)
@@ -130,6 +131,12 @@ var _magnet_target: int = -1
 
 var _marquee: RefCounted = null
 var _drag_move: RefCounted = null
+# Mirror-Mode topology preview: stashed at drag-begin so on-axis-vert-drag
+# previews can rewire polygon_layers references to the axis-twin during the
+# drag, and so cancel paths can restore the pre-drag layer state. Empty
+# array means "no rewire was written this drag".
+var _drag_orig_polygons: Array = []
+var _drag_polygons_rewired: bool = false
 var _alt_step_index: int = 0
 
 # LMB-press transient state.
@@ -137,6 +144,11 @@ var _press_active: bool = false
 var _pressed_index: int = -1
 var _press_pos: Vector2 = Vector2.ZERO
 var _press_shift: bool = false
+# One-shot flag: set when the active LMB gesture started by inserting a vertex
+# on an edge (Insert-on-Edge toggle). Tells `_commit_drag_move` to fold the
+# drag's position delta into the prior "Insert Vertex on Edge" undo action via
+# MERGE_ALL, so a single Ctrl+Z reverses both insert and reposition.
+var _drag_merge_into_insert: bool = false
 
 # Poly-mode edge-insert ghost (Stage 5). Computed on hover when the toggle
 # is on and the active layer is a Poly entry; an LMB on the ghost inserts a
@@ -259,6 +271,7 @@ func _on_session_state_changed(hint: StringName) -> void:
 func _on_node_changed() -> void:
 	_press_active = false
 	_pressed_index = -1
+	_drag_merge_into_insert = false
 	_marquee.release()
 	_drag_move.end()
 	_hit_tester.invalidate()
@@ -290,11 +303,13 @@ func _on_mode_changed(_mode: int) -> void:
 	# Cancel any in-flight press/drag/marquee when switching modes.
 	_press_active = false
 	_pressed_index = -1
+	_drag_merge_into_insert = false
 	_marquee.release()
 	if _drag_move.active:
 		# Bail out cleanly: restore original geometry, no undo.
 		if _session != null and _session.has_target():
 			_session.write_polygon_preview(_drag_move.original_pts.duplicate())
+		_revert_drag_polygons_preview()
 		_drag_move.end()
 	_hit_tester.invalidate()
 	queue_redraw()
@@ -316,10 +331,12 @@ func _on_preview_changed(mode: int) -> void:
 	# Cancel any in-flight LMB / drag / marquee when preview mode changes.
 	_press_active = false
 	_pressed_index = -1
+	_drag_merge_into_insert = false
 	_marquee.release()
 	if _drag_move.active:
 		if _session != null and _session.has_target():
 			_session.write_polygon_preview(_drag_move.original_pts.duplicate())
+		_revert_drag_polygons_preview()
 		_drag_move.end()
 	_preview_hit_edge = -1
 	_preview_hit_face = -1
@@ -339,7 +356,7 @@ func _on_preview_changed(mode: int) -> void:
 # PREVIEW_NONE falls back to the platform arrow.
 static func _cursor_shape_for_preview(mode: int) -> int:
 	match mode:
-		PREVIEW_TRI, PREVIEW_TRI_E, PREVIEW_SUBDIVIDE:
+		PREVIEW_TRI, PREVIEW_TRI_POLY, PREVIEW_TRI_E, PREVIEW_SUBDIVIDE:
 			return Control.CURSOR_CROSS
 		PREVIEW_CUT:
 			return Control.CURSOR_VSPLIT
@@ -511,12 +528,18 @@ func _draw_polygon_layer_outlines() -> void:
 	var polys: Array = _session.current_polygons()
 	var kinds: PackedByteArray = _session.layer_kind
 	var active: int = _session.active_layer_index
-	var base_color: Color = _setting_color(KEY_LAYER_OUTLINE_COLOR, LAYER_OUTLINE_DEFAULT_COLOR)
 	var width: float = _setting_float(KEY_LAYER_OUTLINE_WIDTH, LAYER_OUTLINE_DEFAULT_WIDTH)
-	var dim_color := Color(base_color.r, base_color.g, base_color.b, base_color.a * EDGE_NON_ACTIVE_ALPHA)
+	var poly_position: int = -1
+	var current_owner: int = -1
 	for i in polys.size():
 		if i >= kinds.size() or kinds[i] != _session.LAYER_KIND_POLYGON:
 			continue
+		var is_mirror: bool = _session.is_mirror_entry(i)
+		if not is_mirror:
+			poly_position += 1
+			current_owner = i
+		var slot: int = max(0, poly_position)
+		var owner: int = current_owner if current_owner >= 0 else i
 		var outline: PackedInt32Array = polys[i]
 		var sz: int = outline.size()
 		if sz < 3:
@@ -531,7 +554,12 @@ func _draw_polygon_layer_outlines() -> void:
 		if loop.is_empty():
 			continue
 		loop.push_back(loop[0])
-		draw_polyline(loop, base_color if i == active else dim_color, width)
+		var col: Color = EditSession.layer_outline_color(slot)
+		if owner != active:
+			col = Color(col.r, col.g, col.b, col.a * EDGE_NON_ACTIVE_ALPHA)
+		elif is_mirror:
+			col = Color(col.r, col.g, col.b, col.a * MIRROR_READONLY_ALPHA)
+		draw_polyline(loop, col, max(width, 2.0))
 
 
 func _setting_color(key: String, fallback: Color) -> Color:
@@ -697,7 +725,7 @@ func _draw_preview() -> void:
 	if not _preview_valid:
 		return
 	match _session.preview_mode:
-		PREVIEW_TRI:
+		PREVIEW_TRI, PREVIEW_TRI_POLY:
 			var tri_world: PackedVector2Array = PreviewTools.tri_vertices(
 				_preview_cursor_world, _session.preview_size)
 			_draw_ghost_triangle(tri_world)
@@ -850,6 +878,8 @@ func _begin_drag_from_press() -> void:
 		else:
 			_session.select_only(_pressed_index)
 	_drag_move.begin(_session.current_polygon(), _press_pos)
+	_drag_orig_polygons = _session.current_polygons().duplicate(true)
+	_drag_polygons_rewired = false
 
 
 func _apply_drag_move(screen_pos: Vector2) -> void:
@@ -948,7 +978,87 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 			processed[m] = true
 
 	_session.write_polygon_preview(new_pts)
+	# Mirror Mode: when an on-axis vert is dragged off the axis, the right-half
+	# polygon_layer entries that referenced it would visually rip toward the
+	# new (left-side) position. Rewire those entries to point at the axis-twin
+	# (its mirror counterpart) for the duration of the drag. Commit-time
+	# normalize rebuilds the right half from scratch, so this stays preview-only.
+	if mirror_on:
+		_apply_mirror_topology_preview(new_pts, counterparts, axis_x)
 	queue_redraw()
+
+
+func _apply_mirror_topology_preview(new_pts: PackedVector2Array,
+		counterparts: Dictionary, axis_x: float) -> void:
+	var eps: float = 0.5  # matches MirrorNormalize.EPS
+	var splits: Dictionary = {}  # dragged-off-axis idx -> counterpart idx
+	for key in counterparts.keys():
+		var i: int = int(key)
+		if i < 0 or i >= _drag_move.original_pts.size():
+			continue
+		var orig: Vector2 = _drag_move.original_pts[i]
+		if absf(orig.x - axis_x) > eps:
+			continue  # didn't start on axis
+		if i >= new_pts.size():
+			continue
+		if absf(new_pts[i].x - axis_x) <= eps:
+			continue  # still on axis
+		var m: int = int(counterparts[key])
+		if m < 0 or m == i:
+			continue
+		splits[i] = m
+	if splits.is_empty():
+		if _drag_polygons_rewired:
+			# Vertex went off-axis earlier this drag, now back on — restore.
+			_session.write_polygons_preview(_drag_orig_polygons, _session.layer_kind)
+			_drag_polygons_rewired = false
+		return
+	var rewired: Array = []
+	var changed: bool = false
+	for entry in _drag_orig_polygons:
+		if not (entry is PackedInt32Array):
+			rewired.append(entry)
+			continue
+		var pe: PackedInt32Array = entry
+		# Swap split-vert references only if the entry has some OTHER vert
+		# currently on the right side — i.e. the entry is the right-half
+		# mirror, not the authoritative left-half. Spanning self-mirror
+		# polygons (verts on both sides) get swapped too; that distorts
+		# them during drag but matches what normalize will do at commit.
+		var has_right_other: bool = false
+		for vi in pe:
+			if splits.has(vi):
+				continue
+			if vi >= 0 and vi < new_pts.size() and new_pts[vi].x > axis_x + eps:
+				has_right_other = true
+				break
+		if not has_right_other:
+			rewired.append(pe)
+			continue
+		var new_entry := PackedInt32Array()
+		for vi in pe:
+			if splits.has(vi):
+				new_entry.append(int(splits[vi]))
+			else:
+				new_entry.append(vi)
+		rewired.append(new_entry)
+		changed = true
+	if changed:
+		_session.write_polygons_preview(rewired, _session.layer_kind)
+		_drag_polygons_rewired = true
+	elif _drag_polygons_rewired:
+		_session.write_polygons_preview(_drag_orig_polygons, _session.layer_kind)
+		_drag_polygons_rewired = false
+
+
+# Restores the layer topology to its at-drag-start state. Cancel paths call
+# this so the resource doesn't keep the mid-drag preview rewire. Commit
+# paths skip it: normalize rebuilds layers from scratch anyway.
+func _revert_drag_polygons_preview() -> void:
+	if _drag_polygons_rewired and _session != null and _session.has_target():
+		_session.write_polygons_preview(_drag_orig_polygons, _session.layer_kind)
+	_drag_polygons_rewired = false
+	_drag_orig_polygons = []
 
 
 static func _snap_to_grid_if_absolute(p: Vector2, step: float, absolute: bool) -> Vector2:
@@ -959,16 +1069,28 @@ static func _snap_to_grid_if_absolute(p: Vector2, step: float, absolute: bool) -
 
 func _commit_drag_move() -> void:
 	if not _drag_move.active:
+		_drag_merge_into_insert = false
 		return
 	var current_pts: PackedVector2Array = _session.current_polygon()
 	if current_pts != _drag_move.original_pts:
 		var ur: EditorUndoRedoManager = _session.undo_redo
 		var action_name := _drag_action_name()
-		ur.create_action(action_name)
+		if _drag_merge_into_insert:
+			# Fold the position delta into the prior Insert-on-Edge action so
+			# Ctrl+Z reverses the whole click-drag gesture in one step.
+			action_name = "PolyPlus: Insert Vertex on Edge"
+			ur.create_action(action_name, UndoRedo.MERGE_ALL)
+		else:
+			ur.create_action(action_name)
 		_session.stage_polygon_change(ur, current_pts, _drag_move.original_pts)
 		ur.commit_action()
 		_session.notify_polygon_mutated(action_name)
+	# Normalize rebuilds polygon_layers from scratch on commit, so the
+	# mid-drag rewire stash can just be discarded — no restore needed.
+	_drag_orig_polygons = []
+	_drag_polygons_rewired = false
 	_drag_move.end()
+	_drag_merge_into_insert = false
 
 
 func _drag_action_name() -> String:
@@ -1013,7 +1135,7 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			accept_event()
 			return
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
-			if _session.preview_mode == PREVIEW_TRI:
+			if _session.preview_mode == PREVIEW_TRI or _session.preview_mode == PREVIEW_TRI_POLY:
 				_session.adjust_preview_size(true)
 				accept_event()
 				return
@@ -1022,7 +1144,7 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 				accept_event()
 				return
 		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
-			if _session.preview_mode == PREVIEW_TRI:
+			if _session.preview_mode == PREVIEW_TRI or _session.preview_mode == PREVIEW_TRI_POLY:
 				_session.adjust_preview_size(false)
 				accept_event()
 				return
@@ -1077,10 +1199,31 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 		if event.pressed:
 			grab_focus()
 			# Edge-insert mode commits a new vertex when the ghost is valid
-			# under the cursor — short-circuits the normal selection flow.
+			# under the cursor, then primes the drag-move pipeline so the
+			# same gesture can reposition the new vertex without releasing.
 			if _edge_insert_valid and _session != null:
-				_session.insert_vertex_on_poly_edge(_edge_insert_world, _edge_insert_outline_idx)
+				var new_idx: int = _session.insert_vertex_on_poly_edge(
+						_edge_insert_world, _edge_insert_outline_idx)
 				_edge_insert_valid = false
+				if new_idx >= 0:
+					# Force MODE_VERTEX so the drag pipeline's
+					# implied_vertex_set() resolves the new vertex correctly.
+					# (In MODE_EDGE / MODE_FACE the selection arrays are
+					# indexed as edges / faces, so a raw vertex index there
+					# would be meaningless.) Matches Godot's native
+					# Polygon2D editor, which only has vertex editing.
+					# Done before the drag state setup because set_edit_mode
+					# fires HINT_MODE → _on_mode_changed which clears
+					# press / drag state.
+					if _session.edit_mode != MODE_VERTEX:
+						_session.set_edit_mode(MODE_VERTEX)
+					_session.select_only(new_idx)
+					_press_active = true
+					_press_pos = event.position
+					_press_shift = event.shift_pressed
+					_pressed_index = new_idx
+					_drag_merge_into_insert = true
+					_drag_move.begin(_session.current_polygon(), event.position)
 				queue_redraw()
 				accept_event()
 				return
@@ -1383,11 +1526,14 @@ func _dispatch_action(action: String) -> bool:
 		"select_linked_expand":
 			_session.expand_to_linked()
 		"delete_selected":
-			match _session.edit_mode:
-				MODE_FACE:
-					GeometryOps.remove_selected_faces(_session)
-				_:
-					NudgeTool.delete_selected_vertices(_session)
+			if not _session.has_selection() and _session.active_layer_index != EditSession.ACTIVE_LAYER_BLENDER:
+				GeometryOps.remove_polygon_layer(_session, _session.active_layer_index)
+			else:
+				match _session.edit_mode:
+					MODE_FACE:
+						GeometryOps.remove_selected_faces(_session)
+					_:
+						NudgeTool.delete_selected_vertices(_session)
 		"cancel":
 			return _handle_escape()
 		"nudge_up":
@@ -1478,7 +1624,7 @@ func _update_preview(screen_pos: Vector2) -> void:
 	var world := _view.screen_to_world(screen_pos)
 	_preview_cursor_world = _snap_world(world)
 	match _session.preview_mode:
-		PREVIEW_TRI:
+		PREVIEW_TRI, PREVIEW_TRI_POLY:
 			_preview_valid = _session.has_target()
 		PREVIEW_TRI_E:
 			_preview_hit_edge = PreviewTools.find_nearest_edge_world(
@@ -1535,6 +1681,9 @@ func _commit_preview() -> void:
 		PREVIEW_TRI:
 			PreviewTools.commit_new_triangle(
 				_session, _preview_cursor_world, _session.preview_size)
+		PREVIEW_TRI_POLY:
+			PreviewTools.commit_new_poly_triangle(
+				_session, _preview_cursor_world, _session.preview_size)
 		PREVIEW_TRI_E:
 			PreviewTools.commit_stitch(
 				_session, _preview_hit_edge, _preview_cursor_world)
@@ -1572,6 +1721,7 @@ func _handle_escape() -> bool:
 		return true
 	if _drag_move.active and _session.has_target():
 		_session.write_polygon_preview(_drag_move.original_pts.duplicate())
+		_revert_drag_polygons_preview()
 		_drag_move.end()
 		queue_redraw()
 		return true

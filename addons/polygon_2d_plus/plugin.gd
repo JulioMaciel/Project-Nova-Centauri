@@ -41,6 +41,8 @@ func _exit_tree() -> void:
 		_session.set_debug_recording_enabled(false)
 
 	if _main_screen != null:
+		if _main_screen.has_method("flush_autosave_for_shutdown"):
+			_main_screen.flush_autosave_for_shutdown()
 		_main_screen.queue_free()
 		_main_screen = null
 	_session = null

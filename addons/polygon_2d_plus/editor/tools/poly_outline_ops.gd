@@ -12,28 +12,30 @@ const LAYER_KIND_POLYGON := 1
 # Insert a new vertex on the active Polygon layer's outline at world position
 # `world_pos`. The new vertex is spliced between `outline_idx_a` and the
 # next position in the outline list (outline positions, not global vertex
-# indices). One undo step. Returns true on success, false otherwise (no
-# active Polygon layer, or the outline position is out of range).
+# indices). One undo step. Returns the new vertex's index in `polygon` on
+# success, or -1 on failure (no active Polygon layer, or the outline
+# position is out of range). Callers that want to chain into a drag-move
+# use the returned index as the dragged vertex.
 static func insert_vertex_on_poly_edge(session: RefCounted, world_pos: Vector2,
-		outline_idx_a: int) -> bool:
+		outline_idx_a: int) -> int:
 	if not session.has_target():
-		return false
+		return -1
 	if session.active_layer_index < 0:
-		return false
+		return -1
 	if session.active_layer_index >= session.layer_kind.size():
-		return false
+		return -1
 	if session.layer_kind[session.active_layer_index] != LAYER_KIND_POLYGON:
-		return false
+		return -1
 	var polys: Array = session.current_polygons()
 	if session.active_layer_index >= polys.size():
-		return false
+		return -1
 	var entry: Variant = polys[session.active_layer_index]
 	if not (entry is PackedInt32Array):
-		return false
+		return -1
 	var outline: PackedInt32Array = entry
 	var sz: int = outline.size()
 	if sz < 3 or outline_idx_a < 0 or outline_idx_a >= sz:
-		return false
+		return -1
 
 	var old_polygon: PackedVector2Array = session.current_polygon()
 	var old_polygons: Array = polys.duplicate(true)
@@ -76,7 +78,7 @@ static func insert_vertex_on_poly_edge(session: RefCounted, world_pos: Vector2,
 	# Explicit follow-up with the action name so MERGE_ALL can fold a
 	# mirror-normalize delta into the same undo entry when Mirror Mode is on.
 	session.notify_polygon_mutated(action_name)
-	return true
+	return new_vertex_idx
 
 
 # Remove `vertex_idx` from the active Polygon layer's outline. Drops the

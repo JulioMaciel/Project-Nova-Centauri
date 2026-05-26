@@ -64,6 +64,7 @@ const PREVIEW_CUT := 3
 const PREVIEW_PAINT := 4
 const PREVIEW_PAINT_AVG := 5
 const PREVIEW_SUBDIVIDE := 6
+const PREVIEW_TRI_POLY := 7
 
 const PREVIEW_TRI_DEFAULT_SIZE := 16.0
 const PREVIEW_TRI_MIN_SIZE := 4.0
@@ -409,26 +410,34 @@ func write_polygon_preview(new_pts: PackedVector2Array) -> void:
 	SessionUndoOps.write_polygon_preview(edited_resource, new_pts)
 
 
+func write_polygons_preview(polygons: Array, kinds: PackedByteArray) -> void:
+	SessionUndoOps.write_polygons_preview(edited_resource, polygons, kinds)
+
+
 func write_vertex_colors_preview(new_colors: PackedColorArray) -> void:
 	SessionUndoOps.write_vertex_colors_preview(edited_resource, new_colors)
 
 
-func stage_polygon_change(ur: EditorUndoRedoManager, new_pts: PackedVector2Array, old_pts: PackedVector2Array) -> void:
-	SessionUndoOps.stage_polygon_change(edited_resource, ur, new_pts, old_pts)
+func stage_polygon_change(ur: EditorUndoRedoManager, new_pts: PackedVector2Array, old_pts: PackedVector2Array,
+		skip_undo: bool = false) -> void:
+	SessionUndoOps.stage_polygon_change(edited_resource, ur, new_pts, old_pts, skip_undo)
 
 
-func stage_vertex_colors_change(ur: EditorUndoRedoManager, new_colors: PackedColorArray, old_colors: PackedColorArray) -> void:
-	SessionUndoOps.stage_vertex_colors_change(edited_resource, ur, new_colors, old_colors)
+func stage_vertex_colors_change(ur: EditorUndoRedoManager, new_colors: PackedColorArray, old_colors: PackedColorArray,
+		skip_undo: bool = false) -> void:
+	SessionUndoOps.stage_vertex_colors_change(edited_resource, ur, new_colors, old_colors, skip_undo)
 
 
-func stage_uv_change(ur: EditorUndoRedoManager, new_uv: PackedVector2Array, old_uv: PackedVector2Array) -> void:
-	SessionUndoOps.stage_uv_change(edited_resource, ur, new_uv, old_uv)
+func stage_uv_change(ur: EditorUndoRedoManager, new_uv: PackedVector2Array, old_uv: PackedVector2Array,
+		skip_undo: bool = false) -> void:
+	SessionUndoOps.stage_uv_change(edited_resource, ur, new_uv, old_uv, skip_undo)
 
 
 func stage_polygons_change(ur: EditorUndoRedoManager,
 		new_polygons: Array, old_polygons: Array,
-		new_kind: PackedByteArray, old_kind: PackedByteArray) -> void:
-	SessionUndoOps.stage_polygons_change(edited_resource, ur, new_polygons, old_polygons, new_kind, old_kind)
+		new_kind: PackedByteArray, old_kind: PackedByteArray,
+		skip_undo: bool = false) -> void:
+	SessionUndoOps.stage_polygons_change(edited_resource, ur, new_polygons, old_polygons, new_kind, old_kind, skip_undo)
 
 
 func _refresh_triangle_bag_from_active_layer() -> void:
@@ -485,7 +494,16 @@ func set_mirror_axis_x(axis_x: float) -> void:
 # Stages the normalize delta (current state → mirrored state about `axis_x`)
 # into an in-progress undo action. Caller is responsible for the surrounding
 # create_action / commit_action. No-op when the state is already normalized.
-func _stage_mirror_normalize_into(ur: EditorUndoRedoManager, axis_x: float) -> void:
+#
+# `skip_undo=true` is for the MERGE_ALL follow-up case in _normalize_mirror_now,
+# where the user's just-committed action already has undo_ops that restore
+# the same properties to the pre-op state. The merged action's undo_ops
+# execute in FORWARD order (Godot UndoRedo semantics — not reverse), so
+# adding our undo_ops after the user's would restore to the intermediate
+# post-user-pre-normalize state, clobbering the user's correct restore.
+# Skipping our undo_ops here leaves the user's undo authoritative.
+func _stage_mirror_normalize_into(ur: EditorUndoRedoManager, axis_x: float,
+		skip_undo: bool = false) -> void:
 	if edited_resource == null:
 		return
 	var cur_polygon: PackedVector2Array = current_polygon()
@@ -505,12 +523,12 @@ func _stage_mirror_normalize_into(ur: EditorUndoRedoManager, axis_x: float) -> v
 	var new_uv: PackedVector2Array = result.uv
 	var new_polygons: Array = result.polygons
 	var new_kind: PackedByteArray = result.layer_kind
-	stage_polygon_change(ur, new_polygon, cur_polygon)
+	stage_polygon_change(ur, new_polygon, cur_polygon, skip_undo)
 	if new_colors != cur_colors:
-		stage_vertex_colors_change(ur, new_colors, cur_colors)
+		stage_vertex_colors_change(ur, new_colors, cur_colors, skip_undo)
 	if cur_uv.size() > 0 and new_uv != cur_uv:
-		stage_uv_change(ur, new_uv, cur_uv)
-	stage_polygons_change(ur, new_polygons, cur_polygons, new_kind, cur_kind)
+		stage_uv_change(ur, new_uv, cur_uv, skip_undo)
+	stage_polygons_change(ur, new_polygons, cur_polygons, new_kind, cur_kind, skip_undo)
 	# Also remap session-side state (selection, locked_verts, active layer)
 	# through the same do/undo pair so undo restores everything in lockstep.
 	var vertex_remap: PackedInt32Array = result.vertex_remap
@@ -519,12 +537,14 @@ func _stage_mirror_normalize_into(ur: EditorUndoRedoManager, axis_x: float) -> v
 	var cur_locked: PackedInt32Array = edited_resource.locked_verts.duplicate()
 	if new_locked != cur_locked:
 		ur.add_do_property(edited_resource, "locked_verts", new_locked)
-		ur.add_undo_property(edited_resource, "locked_verts", cur_locked)
+		if not skip_undo:
+			ur.add_undo_property(edited_resource, "locked_verts", cur_locked)
 	var new_active: int = _remap_active_layer(entry_remap, new_polygons, new_kind)
 	ur.add_do_method(self, "_apply_mirror_normalize_session_state",
 			new_kind, new_active, new_locked)
-	ur.add_undo_method(self, "_apply_mirror_normalize_session_state",
-			cur_kind, active_layer_index, cur_locked)
+	if not skip_undo:
+		ur.add_undo_method(self, "_apply_mirror_normalize_session_state",
+				cur_kind, active_layer_index, cur_locked)
 
 
 func _apply_mirror_normalize_session_state(new_kind: PackedByteArray,
@@ -587,11 +607,17 @@ func _apply_mirror_state(enabled: bool, axis_x: float) -> void:
 # caller's just-committed action (UndoRedo.MERGE_ALL with the same action
 # name). Same-name + within-window + merge-mode collapses the two commits
 # into one undo entry. So:
-#   • DO: caller's writes run, then normalize's writes run — final state
-#     is symmetric.
-#   • UNDO: normalize's undo runs first (reverts to caller's intermediate
-#     state), then caller's undo (reverts to pre-op state). One Ctrl+Z
-#     takes the user all the way back.
+#   • DO / REDO: caller's writes run, then normalize's writes run (forward
+#     iteration of do_ops) — final state is symmetric.
+#   • UNDO: only the caller's undo_ops restore properties (we pass
+#     skip_undo=true so normalize doesn't contribute any). Godot iterates
+#     a merged action's undo_ops in FORWARD order, so any undo_ops we
+#     added would run AFTER the caller's and restore to the intermediate
+#     post-caller-pre-normalize state — exactly the wrong half-asymmetric
+#     snapshot the user saw before mirror fixed things. The caller's
+#     undo_ops already cover the same properties (polygon, vertex_colors,
+#     uv, blender_layer, polygon_layers), so the pre-op state is restored
+#     correctly without our help.
 # Fast-paths to a no-op when the just-committed state is already symmetric
 # (drag, nudge, paint with mirror_counterparts → the common case).
 func _normalize_mirror_now(action_name: String) -> void:
@@ -610,7 +636,7 @@ func _normalize_mirror_now(action_name: String) -> void:
 	_mirror_normalize_in_progress = true
 	var ur := undo_redo
 	ur.create_action(action_name, UndoRedo.MERGE_ALL)
-	_stage_mirror_normalize_into(ur, mirror_axis_x)
+	_stage_mirror_normalize_into(ur, mirror_axis_x, true)
 	ur.commit_action()
 	_mirror_normalize_in_progress = false
 
@@ -637,9 +663,10 @@ func set_preview_mode(mode: int) -> void:
 	if preview_mode == mode:
 		return
 	var is_triangle_preview := mode == PREVIEW_TRI or mode == PREVIEW_TRI_E or mode == PREVIEW_CUT
-	if is_triangle_preview and not is_triangle_bag():
-		# Triangle placement / stitch / cut only apply to Triangle Bag nodes.
-		mode = PREVIEW_NONE
+	# Triangle placement / stitch / cut only apply to the Blender layer —
+	# auto-switch instead of cancelling so the toolbar button always works.
+	if is_triangle_preview and has_target() and not is_triangle_bag():
+		set_active_layer(ACTIVE_LAYER_BLENDER)
 	# Auto-switch to face mode for triangle previews (paint previews work in any mode).
 	if is_triangle_preview and edit_mode != MODE_FACE:
 		set_edit_mode(MODE_FACE)
@@ -698,7 +725,8 @@ func _apply_active_layer_state(new_index: int) -> void:
 # would be a zero-vertex shape with no canvas affordance to populate it.
 # One undo step covers the polygon expansion, the polygons append, the
 # layer_kind append, and the active-layer switch.
-func add_polygon_layer() -> void:
+func add_polygon_layer(center_override: Vector2 = Vector2.INF,
+		radius_override: float = -1.0) -> void:
 	if not has_target():
 		return
 	var old_polygon: PackedVector2Array = current_polygon()
@@ -706,8 +734,12 @@ func add_polygon_layer() -> void:
 	var old_kind: PackedByteArray = layer_kind.duplicate()
 	var old_active: int = active_layer_index
 
-	var center := Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
-	var r: float = max(8.0, float(frame_size) * 0.16667)
+	var center: Vector2 = center_override
+	if center_override.x == INF:
+		center = Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
+	var r: float = radius_override
+	if r < 0.0:
+		r = max(8.0, float(frame_size) * 0.16667)
 	var v0 := center + Vector2(0.0, -r)
 	var v1 := center + Vector2(r * 0.866, r * 0.5)
 	var v2 := center + Vector2(-r * 0.866, r * 0.5)
@@ -741,6 +773,99 @@ func add_polygon_layer() -> void:
 	# counterpart entry into the same undo step via MERGE_ALL.
 	if mirror_enabled:
 		notify_polygon_mutated(action_name)
+
+
+# Reorder a Polygon layer entry in the flat polygons array. Drops `from_flat_idx`
+# above `to_flat_idx` (target shifts down to accommodate). Both indices must
+# point to LAYER_KIND_POLYGON entries; Blender entries always render first and
+# aren't reorderable from the panel.
+func reorder_polygon_layer(from_flat_idx: int, to_flat_idx: int) -> void:
+	if not has_target():
+		return
+	if from_flat_idx == to_flat_idx:
+		return
+	if from_flat_idx < 0 or to_flat_idx < 0:
+		return
+	if from_flat_idx >= layer_kind.size() or to_flat_idx >= layer_kind.size():
+		return
+	if layer_kind[from_flat_idx] != LAYER_KIND_POLYGON:
+		return
+	if layer_kind[to_flat_idx] != LAYER_KIND_POLYGON:
+		return
+	var insert_at: int = to_flat_idx - 1 if from_flat_idx < to_flat_idx else to_flat_idx
+	if insert_at == from_flat_idx:
+		return
+	var old_polygons: Array = current_polygons().duplicate(true)
+	var old_kind: PackedByteArray = layer_kind.duplicate()
+	var old_active: int = active_layer_index
+	var new_polygons: Array = old_polygons.duplicate(true)
+	var entry: Variant = new_polygons[from_flat_idx]
+	new_polygons.remove_at(from_flat_idx)
+	new_polygons.insert(insert_at, entry)
+	var new_kind: PackedByteArray = old_kind.duplicate()
+	new_kind.remove_at(from_flat_idx)
+	new_kind.insert(insert_at, LAYER_KIND_POLYGON)
+	var new_active: int = old_active
+	if old_active == from_flat_idx:
+		new_active = insert_at
+	elif old_active > ACTIVE_LAYER_BLENDER:
+		var a: int = old_active
+		if a > from_flat_idx:
+			a -= 1
+		if a >= insert_at:
+			a += 1
+		new_active = a
+	var ur := undo_redo
+	var action_name := "PolyPlus: Reorder Polygon Layer"
+	ur.create_action(action_name)
+	stage_polygons_change(ur, new_polygons, old_polygons, new_kind, old_kind)
+	ur.add_do_method(self, "_apply_layer_arrays_state", new_kind, new_active)
+	ur.add_undo_method(self, "_apply_layer_arrays_state", old_kind, old_active)
+	ur.commit_action()
+	# With Mirror Mode on the moved LEFT entry leaves its mirror copy
+	# stranded at the old position; fold a normalize pass into the same
+	# undo step so right-side phantoms are reconciled in one action.
+	if mirror_enabled:
+		notify_polygon_mutated(action_name)
+
+
+# Distinct outline color per Polygon layer slot. Hue walks the golden-ratio
+# offset so adjacent layers stay visually separated; saturation/value are
+# fixed so the color always reads against the dark canvas + dark panel.
+# `poly_position` is the index within the Polygon layer list (0 = first
+# polygon layer after the Blender entries).
+static func layer_outline_color(poly_position: int) -> Color:
+	var hue: float = fmod(0.06 + float(max(0, poly_position)) * 0.6180339887, 1.0)
+	return Color.from_hsv(hue, 0.75, 1.0, 1.0)
+
+
+# True when Mirror Mode is on and `entry_idx` is the auto-generated
+# read-only mirror copy of an authoritative LEFT entry (i.e. every vertex
+# is on the axis or strictly to the right of it, with at least one strictly
+# right). Authoritative entries (LEFT-only or self-mirror spanning both
+# halves) return false. The panel uses this to hide phantom right-side
+# layers; the canvas uses it to make a LEFT entry and its mirror share a
+# single color slot.
+func is_mirror_entry(entry_idx: int) -> bool:
+	if not mirror_enabled or not has_target():
+		return false
+	var polys: Array = current_polygons()
+	if entry_idx < 0 or entry_idx >= polys.size():
+		return false
+	var entry: Variant = polys[entry_idx]
+	if not (entry is PackedInt32Array):
+		return false
+	var pts: PackedVector2Array = current_polygon()
+	var any_right := false
+	for vi in entry as PackedInt32Array:
+		if vi < 0 or vi >= pts.size():
+			continue
+		var s: int = MirrorNormalize.side_of(pts[vi].x, mirror_axis_x)
+		if s < 0:
+			return false
+		if s > 0:
+			any_right = true
+	return any_right
 
 
 # Called from do/undo of add_polygon_layer (and future layer mutators) so the
@@ -953,7 +1078,7 @@ func set_test_seamless_enabled(enabled: bool) -> void:
 
 # ---- Poly-layer outline mutators ----------------------------------------
 
-func insert_vertex_on_poly_edge(world_pos: Vector2, outline_idx_a: int) -> bool:
+func insert_vertex_on_poly_edge(world_pos: Vector2, outline_idx_a: int) -> int:
 	return PolyOutlineOps.insert_vertex_on_poly_edge(self, world_pos, outline_idx_a)
 
 
@@ -1173,11 +1298,10 @@ func mirror_counterparts(indices: PackedInt32Array, tolerance: float = 1.0,
 
 
 func notify_polygon_mutated(action_name: String = "") -> void:
-	# Realign layer_kind to whatever the new polygons array looks like:
-	# preserve tags for entries that survived in place, length-infer for
-	# any new tail entries. Ops that need precise per-index layer_kind
-	# (e.g. Remove Tri removing from the middle) must rewrite layer_kind
-	# inside their own undo step before calling notify_polygon_mutated.
+	# Re-derive layer_kind from the resource's blender_layer / polygon_layers
+	# split — that split is the source of truth and already encodes each
+	# entry's kind, so the session's flat shadow can always be rebuilt
+	# losslessly from it.
 	_sync_layer_kind_to_polygons()
 	_rebuild_cache()
 	# Drop any selection that references now-invalid indices.
@@ -1212,22 +1336,17 @@ func notify_polygon_mutated(action_name: String = "") -> void:
 
 
 # Realigns the session's `layer_kind` array to the current flat polygons
-# view. Entries up to the smaller of the two sizes keep their tag; any
-# new tail entries are tagged by length. The resource's split blender_layer
-# / polygon_layers is the source of truth, so this only refreshes the
-# session's flat shadow — no resource property is written here.
+# view by re-deriving from the resource's blender_layer / polygon_layers
+# split (the source of truth). Preserving stale tags by index would be
+# wrong whenever a commit reorders entries across the kind boundary —
+# e.g. an op that appended a new Blender triangle to the tail of a
+# new_polys that already contained Polygon entries; the splitter pulls
+# the new triangle ahead of the Polygon entries in render_polygons(),
+# shifting every Polygon entry's index by one.
 func _sync_layer_kind_to_polygons() -> void:
 	if not has_target():
 		return
-	var polys: Array = current_polygons()
-	var new_kind := PackedByteArray()
-	for i in polys.size():
-		if i < layer_kind.size():
-			new_kind.append(layer_kind[i])
-		else:
-			var entry: Variant = polys[i]
-			var sz: int = (entry as PackedInt32Array).size() if entry is PackedInt32Array else 0
-			new_kind.append(LAYER_KIND_BLENDER if sz == 3 else LAYER_KIND_POLYGON)
+	var new_kind: PackedByteArray = _derive_layer_kind_from_resource()
 	if new_kind != layer_kind:
 		layer_kind = new_kind
 
