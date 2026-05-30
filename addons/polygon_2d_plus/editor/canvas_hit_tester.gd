@@ -13,6 +13,7 @@ const MirrorNormalize := preload("res://addons/polygon_2d_plus/editor/mirror_nor
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
 const MODE_FACE := 2
+const MODE_LAYER := 3
 
 const VERTEX_HIT_RADIUS_PX := 10.0
 const EDGE_HIT_RADIUS_PX := 8.0

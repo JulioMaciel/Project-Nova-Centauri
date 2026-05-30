@@ -14,10 +14,10 @@ var active_layer_label: Label = null
 var mirror_mode_button: Button = null
 var test_seamless_button: Button = null
 var inner_edges_button: Button = null
+var layer_borders_button: Button = null
 var snap_menu: MenuButton = null
 var frame_menu: MenuButton = null
 var settings_button: Button = null
-var help_button: Button = null
 var debug_button: Button = null
 
 var _toolbar: HBoxContainer = null
@@ -90,10 +90,15 @@ func _build_top_utility_bar() -> void:
 	frame_menu.get_popup().id_pressed.connect(Callable(_host, "_on_frame_menu_id_pressed"))
 	_toolbar.add_child(frame_menu)
 
-	inner_edges_button = _make_chip_button("Layer Outlines", "Show the outline of each Polygon layer on the canvas", ACCENT_BLUE)
+	inner_edges_button = _make_chip_button("Edges", "Show every vertex-to-vertex edge line of all layers on the canvas (Alt+2)", ACCENT_BLUE)
 	inner_edges_button.toggle_mode = true
 	inner_edges_button.toggled.connect(Callable(_host, "_on_inner_edges_toggled"))
 	_toolbar.add_child(inner_edges_button)
+
+	layer_borders_button = _make_chip_button("Borders", "Show each layer's colored outline ring / perimeter on the canvas (Alt+3)", ACCENT_BLUE)
+	layer_borders_button.toggle_mode = true
+	layer_borders_button.toggled.connect(Callable(_host, "_on_layer_borders_toggled"))
+	_toolbar.add_child(layer_borders_button)
 
 	_toolbar.add_child(VSeparator.new())
 
@@ -105,10 +110,6 @@ func _build_top_utility_bar() -> void:
 	settings_button = _make_icon_button("Tools", "Shortcuts", "Edit keyboard shortcuts")
 	settings_button.pressed.connect(Callable(_host, "_on_settings_pressed"))
 	_toolbar.add_child(settings_button)
-
-	help_button = _make_icon_button("Help", "Help", "Open the PolyPlus help / documentation")
-	help_button.pressed.connect(Callable(_host, "_on_help_pressed"))
-	_toolbar.add_child(help_button)
 
 
 func _make_icon_button(icon_name: String, label: String, tooltip: String) -> Button:
@@ -130,8 +131,31 @@ func _make_chip_button(text: String, tooltip: String, accent: Color) -> Button:
 	btn.tooltip_text = tooltip
 	btn.custom_minimum_size = Vector2(124, 28)
 	btn.add_theme_color_override("font_color", accent)
-	btn.add_theme_color_override("font_pressed_color", accent)
+	# Accent-tinted pressed state so an active toggle reads clearly.
+	btn.add_theme_color_override("font_pressed_color", Color(0.92, 0.92, 0.94))
+	btn.add_theme_color_override("font_hover_pressed_color", Color(0.92, 0.92, 0.94))
+	btn.add_theme_stylebox_override("pressed", _chip_pressed_style(accent))
+	btn.add_theme_stylebox_override("hover_pressed", _chip_pressed_style(accent))
 	return btn
+
+
+func _chip_pressed_style(accent: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(accent.r, accent.g, accent.b, 0.35)
+	sb.border_color = accent
+	sb.border_width_left = 1
+	sb.border_width_right = 1
+	sb.border_width_top = 1
+	sb.border_width_bottom = 1
+	sb.corner_radius_top_left = 4
+	sb.corner_radius_top_right = 4
+	sb.corner_radius_bottom_left = 4
+	sb.corner_radius_bottom_right = 4
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
+	sb.content_margin_top = 2
+	sb.content_margin_bottom = 2
+	return sb
 
 
 func _pill_style(accent: Color, alpha: float) -> StyleBoxFlat:

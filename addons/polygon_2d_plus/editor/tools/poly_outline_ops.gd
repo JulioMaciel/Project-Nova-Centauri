@@ -7,6 +7,7 @@ extends RefCounted
 # Matches the static helper pattern used by geometry_ops / paint_tools.
 
 const LAYER_KIND_POLYGON := 1
+const VertexPairing := preload("res://addons/polygon_2d_plus/editor/vertex_pairing.gd")
 
 
 # Insert a new vertex on the active Polygon layer's outline at world position
@@ -166,6 +167,15 @@ static func remove_vertex_from_poly_layer(session: RefCounted, vertex_idx: int) 
 		session.stage_vertex_colors_change(ur, new_colors, old_colors)
 		if new_uv != old_uv:
 			session.stage_uv_change(ur, new_uv, old_uv)
+		# Remap vertex pairs to the new vertex indexing: drop pairs that
+		# reference the removed vertex, decrement higher indices by 1.
+		var old_pairs: PackedInt32Array = session.edited_resource.vertex_pairs
+		var new_pairs: PackedInt32Array = VertexPairing.remap_after_vertex_removal(old_pairs, vertex_idx)
+		if new_pairs != old_pairs:
+			ur.add_do_property(session.edited_resource, "vertex_pairs", new_pairs)
+			ur.add_undo_property(session.edited_resource, "vertex_pairs", old_pairs)
+			ur.add_do_method(session, "_apply_paired_state", new_pairs)
+			ur.add_undo_method(session, "_apply_paired_state", old_pairs)
 	ur.add_do_method(session, "notify_polygon_mutated")
 	ur.add_undo_method(session, "notify_polygon_mutated")
 	ur.commit_action()

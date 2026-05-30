@@ -8,6 +8,7 @@ extends RefCounted
 const ALT_STEPS: Array[float] = [0.41, 0.59, 0.0]
 const MirrorNormalize := preload("res://addons/polygon_2d_plus/editor/mirror_normalize.gd")
 const DragMove := preload("res://addons/polygon_2d_plus/editor/tools/drag_move.gd")
+const VertexPairing := preload("res://addons/polygon_2d_plus/editor/vertex_pairing.gd")
 
 
 static func apply_nudge(session, direction: Vector2) -> bool:
@@ -62,6 +63,7 @@ static func delete_selected_vertices(session) -> bool:
 	var new_polys: Array = []
 	var old_kind: PackedByteArray = session.layer_kind
 	var new_kind := PackedByteArray()
+	var new_groups := PackedInt32Array()
 	for entry_idx in old_polys.size():
 		var poly: Variant = old_polys[entry_idx]
 		if not (poly is PackedInt32Array):
@@ -76,6 +78,7 @@ static func delete_selected_vertices(session) -> bool:
 		if still_valid:
 			new_polys.append(remapped)
 			new_kind.append(old_kind[entry_idx] if entry_idx < old_kind.size() else session.LAYER_KIND_BLENDER)
+			new_groups.append(session.group_of_entry(entry_idx))
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	var action_name := "PolyPlus: Delete Vertices"
@@ -84,7 +87,16 @@ static func delete_selected_vertices(session) -> bool:
 	session.stage_vertex_colors_change(ur, new_colors, colors)
 	if uvs.size() > 0:
 		session.stage_uv_change(ur, new_uvs, uvs)
-	session.stage_polygons_change(ur, new_polys, old_polys, new_kind, old_kind)
+	session.stage_polygons_change(ur, new_polys, old_polys, new_kind, old_kind, false, new_groups)
+	# Remap vertex pairs through the deletion table: pairs touching a removed
+	# vertex (remap entry -1) are dropped; survivors get new indices.
+	var old_pairs: PackedInt32Array = session.edited_resource.vertex_pairs
+	var new_pairs: PackedInt32Array = VertexPairing.remap_with_table(old_pairs, remap)
+	if new_pairs != old_pairs:
+		ur.add_do_property(session.edited_resource, "vertex_pairs", new_pairs)
+		ur.add_undo_property(session.edited_resource, "vertex_pairs", old_pairs)
+		ur.add_do_method(session, "_apply_paired_state", new_pairs)
+		ur.add_undo_method(session, "_apply_paired_state", old_pairs)
 	ur.commit_action()
 
 	session.clear_selection()

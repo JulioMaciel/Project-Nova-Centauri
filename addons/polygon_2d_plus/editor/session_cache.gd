@@ -11,6 +11,10 @@ extends RefCounted
 const LAYER_KIND_BLENDER := 0
 const LAYER_KIND_POLYGON := 1
 
+# World-pixels: matches MirrorNormalize.EPS. A vertex within this of the axis
+# counts as on-axis when classifying right-half mirror entries.
+const MIRROR_EPS := 0.5
+
 var edges: PackedInt32Array = PackedInt32Array()
 # edge_is_outline[e] is 1 iff edge e is on the boundary of at least one layer
 # (a Blender triangle side or a Polygon-layer outline-loop segment); 0 iff it
@@ -26,7 +30,8 @@ var face_entry: PackedInt32Array = PackedInt32Array()
 var edge_entry: PackedInt32Array = PackedInt32Array()
 
 
-func rebuild(pts: PackedVector2Array, polys: Array, layer_kind: PackedByteArray) -> void:
+func rebuild(pts: PackedVector2Array, polys: Array, layer_kind: PackedByteArray,
+		axis_x: float = NAN) -> void:
 	edges = PackedInt32Array()
 	faces = PackedInt32Array()
 	edge_entry = PackedInt32Array()
@@ -35,6 +40,15 @@ func rebuild(pts: PackedVector2Array, polys: Array, layer_kind: PackedByteArray)
 	var n: int = pts.size()
 	if n < 2 or polys.is_empty():
 		return
+
+	# Mirror Mode: when an axis is supplied, a right-half Polygon entry reuses
+	# its source (left) entry's triangulation reflected across the axis, so the
+	# right side's diagonals mirror the left's instead of being re-triangulated
+	# independently (ear-clipping isn't reflection-equivariant). Sources are
+	# recorded as they're processed; build_mirrored_state emits each source
+	# before its mirror, so the source is always available first.
+	var mirror_on: bool = not is_nan(axis_x)
+	var poly_sources: Array = []
 
 	var seen: Dictionary = {}
 	for entry_idx in polys.size():
@@ -81,11 +95,9 @@ func rebuild(pts: PackedVector2Array, polys: Array, layer_kind: PackedByteArray)
 				var ob: int = arr[(i + 1) % sz]
 				outline_keys[_edge_key(oa, ob)] = true
 				_add_edge(seen, oa, ob, entry_idx, true)
-			# Triangulate the outline into face entries.
-			var sub_pts: PackedVector2Array = PackedVector2Array()
-			for vi in arr:
-				sub_pts.push_back(pts[vi])
-			var sub_tri: PackedInt32Array = Geometry2D.triangulate_polygon(sub_pts)
+			# Triangulate the outline into face entries (mirror-aware: a
+			# right-half entry reuses its source's reflected triangulation).
+			var sub_tri: PackedInt32Array = _triangulate_entry(pts, arr, axis_x, mirror_on, poly_sources)
 			var k: int = 0
 			while k + 2 < sub_tri.size():
 				var ta: int = arr[sub_tri[k]]
@@ -99,6 +111,93 @@ func rebuild(pts: PackedVector2Array, polys: Array, layer_kind: PackedByteArray)
 				_add_edge(seen, tb, tc, entry_idx, outline_keys.has(_edge_key(tb, tc)))
 				_add_edge(seen, tc, ta, entry_idx, outline_keys.has(_edge_key(tc, ta)))
 				k += 3
+
+
+# Returns the triangulation of a Polygon entry as local indices into `arr`
+# (triples). For a right-half mirror entry it reflects the matching source
+# entry's triangulation; otherwise it triangulates independently and records
+# itself as a potential source. Falls back to independent triangulation if no
+# source match is found (transient asymmetric state).
+func _triangulate_entry(pts: PackedVector2Array, arr: PackedInt32Array,
+		axis_x: float, mirror_on: bool, sources: Array) -> PackedInt32Array:
+	var is_right_mirror: bool = mirror_on and _is_right_mirror_entry(pts, arr, axis_x)
+	if is_right_mirror:
+		var mapped: PackedInt32Array = _mirror_tris_from_sources(pts, arr, axis_x, sources)
+		if not mapped.is_empty():
+			return mapped
+		# No source matched — fall through to an independent triangulation, but
+		# don't record this entry as a source (its verts are on the right half).
+	var sub_pts := PackedVector2Array()
+	for vi in arr:
+		sub_pts.push_back(pts[vi])
+	var sub_tri: PackedInt32Array = Geometry2D.triangulate_polygon(sub_pts)
+	if mirror_on and not is_right_mirror:
+		sources.append({
+			"count": arr.size(),
+			"tris": sub_tri,
+			"poskeys": _build_poskeys(pts, arr),
+		})
+	return sub_tri
+
+
+# A right-half mirror entry has every vertex on the right or axis, with at
+# least one strictly on the right. (Entries that include a left vertex are
+# authoritative sources, not mirrors.)
+func _is_right_mirror_entry(pts: PackedVector2Array, arr: PackedInt32Array, axis_x: float) -> bool:
+	var any_right := false
+	for vi in arr:
+		var s: int = _side(pts[vi].x, axis_x)
+		if s < 0:
+			return false
+		if s > 0:
+			any_right = true
+	return any_right
+
+
+# Maps a recorded source entry's triangulation onto `arr` by matching each of
+# `arr`'s vertices to the source vertex whose position is its reflection across
+# the axis. Returns local-into-`arr` triples, or empty if no full match.
+func _mirror_tris_from_sources(pts: PackedVector2Array, arr: PackedInt32Array,
+		axis_x: float, sources: Array) -> PackedInt32Array:
+	var sz: int = arr.size()
+	for src in sources:
+		if int(src["count"]) != sz:
+			continue
+		var poskeys: Dictionary = src["poskeys"]
+		# inv[source-local i] = this-entry-local j
+		var inv: Dictionary = {}
+		var ok := true
+		for j in sz:
+			var p: Vector2 = pts[arr[j]]
+			var key: String = _pos_key(Vector2(2.0 * axis_x - p.x, p.y))
+			if not poskeys.has(key):
+				ok = false
+				break
+			inv[int(poskeys[key])] = j
+		if not ok:
+			continue
+		var src_tris: PackedInt32Array = src["tris"]
+		var out := PackedInt32Array()
+		var good := true
+		var k := 0
+		while k + 2 < src_tris.size():
+			if not (inv.has(src_tris[k]) and inv.has(src_tris[k + 1]) and inv.has(src_tris[k + 2])):
+				good = false
+				break
+			out.push_back(inv[src_tris[k]])
+			out.push_back(inv[src_tris[k + 1]])
+			out.push_back(inv[src_tris[k + 2]])
+			k += 3
+		if good and not out.is_empty():
+			return out
+	return PackedInt32Array()
+
+
+func _build_poskeys(pts: PackedVector2Array, arr: PackedInt32Array) -> Dictionary:
+	var d: Dictionary = {}
+	for li in arr.size():
+		d[_pos_key(pts[arr[li]])] = li
+	return d
 
 
 func _add_edge(seen: Dictionary, a: int, b: int, entry_idx: int, is_outline: bool) -> void:
@@ -159,3 +258,20 @@ static func _edge_key(a: int, b: int) -> String:
 
 static func _in_range(i: int, n: int) -> bool:
 	return i >= 0 and i < n
+
+
+# Quantized position key (0.01 px) for matching a vertex to its mirror
+# counterpart. Mirror positions are set to exactly 2*axis - x by the normalize
+# pass, so reflected source positions land on the same key.
+static func _pos_key(p: Vector2) -> String:
+	return "%d_%d" % [roundi(p.x * 100.0), roundi(p.y * 100.0)]
+
+
+# -1 = left, 0 = on-axis (within MIRROR_EPS), 1 = right.
+static func _side(x: float, axis_x: float) -> int:
+	var dx: float = x - axis_x
+	if dx > MIRROR_EPS:
+		return 1
+	if dx < -MIRROR_EPS:
+		return -1
+	return 0

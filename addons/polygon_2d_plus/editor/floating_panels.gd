@@ -6,6 +6,7 @@ const EditSession := preload("res://addons/polygon_2d_plus/editor/edit_session.g
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
 const MODE_FACE := 2
+const MODE_LAYER := 3
 
 const PREVIEW_TRI := 1
 const PREVIEW_TRI_E := 2
@@ -27,13 +28,13 @@ const TEXT_MUTE := Color(0.42, 0.42, 0.46)
 var left_island: PanelContainer = null
 var right_island: PanelContainer = null
 var bottom_left_island: PanelContainer = null
-var bottom_right_island: PanelContainer = null
 
 var mode_buttons: Dictionary = {}
 var mode_button_group: ButtonGroup = null
 var preview_buttons: Dictionary = {}
 var action_buttons: Array[Button] = []
 var edge_insert_button: Button = null
+var pair_vertices_button: Button = null
 var ribbon_picker: ColorPickerButton = null
 
 var selection_inspector: Control = null
@@ -41,7 +42,6 @@ var selection_count_label: Label = null
 var selection_metrics: GridContainer = null
 var layers_list: VBoxContainer = null
 var swatch_row: GridContainer = null
-var cursor_hud_label: Label = null
 
 var _host: Object = null
 var _session: RefCounted = null
@@ -49,8 +49,6 @@ var _tools_box: VBoxContainer = null
 var _layer_button_group: ButtonGroup = null
 var _layer_buttons: Dictionary = {}
 var _recent_swatch_buttons: Array[Button] = []
-var _last_cursor_world: Vector2 = Vector2.ZERO
-var _last_zoom: float = 1.0
 
 
 static func make_floating_panel() -> PanelContainer:
@@ -81,7 +79,6 @@ func build(canvas_stack: Control, host: Object) -> void:
 	_build_left_island(canvas_stack)
 	_build_right_island(canvas_stack)
 	_build_paint_dock(canvas_stack)
-	_build_cursor_hud(canvas_stack)
 
 
 func bind(session: RefCounted) -> void:
@@ -95,14 +92,17 @@ func refresh_all() -> void:
 	refresh_layers()
 	refresh_selection()
 	refresh_paint()
-	refresh_cursor_hud()
 
 
 func refresh_mode() -> void:
 	if _session == null:
 		return
-	if mode_buttons.has(_session.edit_mode):
-		(mode_buttons[_session.edit_mode] as Button).set_pressed_no_signal(true)
+	# Set every mode button explicitly so exactly one reads as toggled. A
+	# ButtonGroup auto-deselects on click, but set_pressed_no_signal bypasses
+	# that path, so refreshing only the active button would leave a previously
+	# pressed sibling lit.
+	for mode in mode_buttons:
+		(mode_buttons[mode] as Button).set_pressed_no_signal(mode == _session.edit_mode)
 
 
 func refresh_tools() -> void:
@@ -117,50 +117,93 @@ func refresh_tools() -> void:
 			(preview_buttons[k] as Button).disabled = true
 		return
 	var has_target: bool = _session.has_target()
-	_set_preview_button(PREVIEW_TRI, has_target, _session.preview_mode == PREVIEW_TRI)
+	var on_blender: bool = has_target and _session.is_triangle_bag()
+	# Cross-layer selection: disable layer-exclusive ops when the selection
+	# carries the opposite kind (Blender ops off if any Polygon element is
+	# selected, and vice-versa). Single-kind / empty selection leaves them on.
+	var kinds: Vector2i = _session.selection_layer_kinds()
+	var sel_has_blender: bool = kinds.x != 0
+	var sel_has_polygon: bool = kinds.y != 0
+	# Blender-exclusive preview tools (Add / Stitch / Slice) — also off when a
+	# Polygon element is in the selection. Stitch additionally needs Blender active.
+	_set_preview_button(PREVIEW_TRI, has_target and not sel_has_polygon, _session.preview_mode == PREVIEW_TRI)
 	_set_preview_button(PREVIEW_TRI_POLY, has_target, _session.preview_mode == PREVIEW_TRI_POLY)
-	_set_preview_button(PREVIEW_TRI_E, has_target, _session.preview_mode == PREVIEW_TRI_E)
-	_set_preview_button(PREVIEW_CUT, has_target, _session.preview_mode == PREVIEW_CUT)
+	_set_preview_button(PREVIEW_TRI_E, on_blender and not sel_has_polygon, _session.preview_mode == PREVIEW_TRI_E)
+	_set_preview_button(PREVIEW_CUT, has_target and not sel_has_polygon, _session.preview_mode == PREVIEW_CUT)
 	_set_preview_button(PREVIEW_PAINT, has_target, _session.preview_mode == PREVIEW_PAINT)
 	_set_preview_button(PREVIEW_PAINT_AVG, has_target, _session.preview_mode == PREVIEW_PAINT_AVG)
 	_set_preview_button(EditSession.PREVIEW_SUBDIVIDE, has_target, _session.preview_mode == EditSession.PREVIEW_SUBDIVIDE)
 
+	# Exclusive action tools, gated by the opposite kind being present.
+	const BLENDER_EXCL := ["triangle_cut", "fill_v", "fill_e", "split"]
+	const POLYGON_EXCL := ["create_edge", "insert"]
 	for b in action_buttons:
-		b.disabled = not has_target
+		var disabled: bool = not has_target
+		var tool_id: String = String(b.get_meta("tool", ""))
+		if sel_has_polygon and tool_id in BLENDER_EXCL:
+			disabled = true
+		if sel_has_blender and tool_id in POLYGON_EXCL:
+			disabled = true
+		b.disabled = disabled
 	if edge_insert_button != null:
 		edge_insert_button.set_pressed_no_signal(_session.poly_edge_insert_enabled)
+	if pair_vertices_button != null:
+		var sel: PackedInt32Array = _session.selected_vertices
+		var can_use: bool = has_target and sel.size() >= 2
+		pair_vertices_button.disabled = not can_use
+		if can_use and _session.is_set_internally_paired(sel):
+			pair_vertices_button.text = "Unpair Verts"
+			pair_vertices_button.tooltip_text = "Remove every pair whose both endpoints are in the selection"
+		else:
+			pair_vertices_button.text = "Pair Verts"
+			pair_vertices_button.tooltip_text = "Pair the selected vertices so moving any one moves all the others (toggle)"
 
 
 func refresh_layers() -> void:
 	if layers_list == null:
 		return
+	# Detach synchronously (not just queue_free) so the deferred auto-height
+	# resize doesn't measure stale rows still pending deletion.
 	for child in layers_list.get_children():
+		layers_list.remove_child(child)
 		child.queue_free()
 	_layer_buttons.clear()
 	if _session == null or not _session.has_target():
 		layers_list.add_child(_muted_label("No art loaded"))
+		_resize_right_island_to_content.call_deferred()
 		return
-	var blender_count := 0
-	var blender_verts := {}
-	for i in _session.current_polygons().size():
-		if i >= _session.layer_kind.size() or _session.layer_kind[i] != EditSession.LAYER_KIND_BLENDER:
-			continue
-		if _session.is_mirror_entry(i):
-			continue
-		blender_count += 1
-		var blender_entry: PackedInt32Array = _session.current_polygons()[i] as PackedInt32Array
-		for vi in blender_entry:
-			blender_verts[vi] = true
-	layers_list.add_child(_make_layer_row(EditSession.ACTIVE_LAYER_BLENDER, "Blender", "%d tris - %d verts" % [blender_count, blender_verts.size()], -1))
+	var polys: Array = _session.current_polygons()
+	# One row per Blender layer (group), each owning the triangles tagged with
+	# that group.
+	var group_count: int = _session.blender_layer_count()
+	for g in group_count:
+		var blender_count := 0
+		var blender_verts := {}
+		for i in polys.size():
+			if i >= _session.layer_kind.size() or _session.layer_kind[i] != EditSession.LAYER_KIND_BLENDER:
+				continue
+			if _session.is_mirror_entry(i):
+				continue
+			if _session.group_of_entry(i) != g:
+				continue
+			blender_count += 1
+			for vi in polys[i] as PackedInt32Array:
+				blender_verts[vi] = true
+		var b_idx: int = EditSession.blender_active_index(g)
+		layers_list.add_child(_make_layer_row(b_idx, _session.blender_layer_name(g),
+				"%d tris - %d verts" % [blender_count, blender_verts.size()], -1))
+	# One row per Polygon layer.
 	var poly_position := 0
-	for i in _session.current_polygons().size():
+	for i in polys.size():
 		if i >= _session.layer_kind.size() or _session.layer_kind[i] != EditSession.LAYER_KIND_POLYGON:
 			continue
 		if _session.is_mirror_entry(i):
 			continue
-		var entry: PackedInt32Array = _session.current_polygons()[i] as PackedInt32Array
-		layers_list.add_child(_make_layer_row(i, "Polygon #%d" % i, "%d verts" % entry.size(), poly_position))
+		var entry: PackedInt32Array = polys[i] as PackedInt32Array
+		layers_list.add_child(_make_layer_row(i, _session.polygon_layer_name(i),
+				"%d verts" % entry.size(), poly_position))
 		poly_position += 1
+	_resize_right_island_to_content.call_deferred()
 
 
 func refresh_selection() -> void:
@@ -168,6 +211,7 @@ func refresh_selection() -> void:
 		return
 	if _session == null or not _session.has_selection():
 		selection_inspector.visible = false
+		_resize_right_island_to_content.call_deferred()
 		return
 	selection_inspector.visible = true
 	var count: int = _session.current_selection().size()
@@ -182,6 +226,7 @@ func refresh_selection() -> void:
 	_add_metric("length", _selection_length_text())
 	_add_metric("avg color", _selection_avg_color_text())
 	_add_metric("locked", _selection_locked_text())
+	_resize_right_island_to_content.call_deferred()
 
 
 func refresh_paint() -> void:
@@ -197,27 +242,6 @@ func refresh_paint() -> void:
 		var c: Color = _session.recent_colors[i]
 		btn.icon = _color_icon(c, 20)
 		btn.tooltip_text = c.to_html(false)
-
-
-func refresh_cursor_hud() -> void:
-	if cursor_hud_label == null:
-		return
-	var frame := 128
-	if _session != null:
-		frame = _session.frame_size
-	cursor_hud_label.text = "cursor %d, %d - zoom %.1fx - frame %d" % [
-		roundi(_last_cursor_world.x), roundi(_last_cursor_world.y), _last_zoom, frame
-	]
-
-
-func set_cursor_world(world: Vector2) -> void:
-	_last_cursor_world = world
-	refresh_cursor_hud()
-
-
-func set_zoom(zoom: float) -> void:
-	_last_zoom = zoom
-	refresh_cursor_hud()
 
 
 func _build_left_island(canvas_stack: Control) -> void:
@@ -241,14 +265,15 @@ func _build_left_island(canvas_stack: Control) -> void:
 	mode_buttons[MODE_VERTEX] = _add_mode_button(mode_box, MODE_VERTEX, "EditorPosition", "Vertex", "Vertex mode — select and move individual vertices")
 	mode_buttons[MODE_EDGE] = _add_mode_button(mode_box, MODE_EDGE, "CurveEdit", "Edge", "Edge mode — select edges between vertices")
 	mode_buttons[MODE_FACE] = _add_mode_button(mode_box, MODE_FACE, "Polygon2D", "Face", "Face mode — select triangles to recolor or delete")
+	mode_buttons[MODE_LAYER] = _add_mode_button(mode_box, MODE_LAYER, "Groups", "Layer", "Layer mode — click selects and moves a whole layer; Shift-click adds more layers")
 
 	_tools_box = VBoxContainer.new()
 	_tools_box.add_theme_constant_override("separation", 6)
 	box.add_child(_tools_box)
-	_add_preview_tool(PREVIEW_TRI, "AutoTriangle", "Triangle", "Drop a new triangle into the Blender layer — LMB to commit, wheel to resize (T)")
+	_add_preview_tool(PREVIEW_TRI, "AutoTriangle", "Add Triangle", "Drop a new triangle into the Blender layer — LMB to commit, wheel to resize (T)")
 	_add_preview_tool(PREVIEW_TRI_POLY, "Polygon2D", "New Poly", "Create a new Polygon layer seeded with an equilateral triangle")
-	_add_preview_tool(PREVIEW_TRI_E, "EditorHandleAdd", "Stitch", "Stitch a triangle onto an existing edge — hover an edge, LMB to commit (Y)")
-	_add_preview_tool(PREVIEW_CUT, "ActionCut", "Slice", "Slice a triangle in two — wheel to adjust the split, LMB to commit (X)")
+	_add_preview_tool(PREVIEW_TRI_E, "EditorHandleAdd", "Stitch Triangle", "Stitch a triangle onto an existing edge — hover an edge, LMB to commit (Y)")
+	_add_preview_tool(PREVIEW_CUT, "ActionCut", "Slice Triangle", "Slice a Blender-layer triangle in two — wheel to adjust the split, LMB to commit (X)")
 	_tools_box.add_child(HSeparator.new())
 	_add_preview_tool(PREVIEW_PAINT, "Paint", "Paint", "Paint vertices with the active color — LMB to commit (P)")
 	_add_preview_tool(PREVIEW_PAINT_AVG, "Blend", "Blend", "Recolor a vertex with the average color of its neighbors")
@@ -260,9 +285,9 @@ func _build_left_island(canvas_stack: Control) -> void:
 	_add_action_tool("fill_v", "OneWayTile", "Fill (Verts)", "Create a triangle from 3 selected vertices", Callable(_host, "_on_fill_v_pressed"))
 	_add_action_tool("fill_e", "Bucket", "Fill (Edges)", "Create a triangle from 2 selected edges (the third vertex is inferred)", Callable(_host, "_on_fill_e_pressed"))
 	_add_action_tool("create_edge", "ToolConnect", "Connect", "Cut a Polygon layer with a chord between 2 selected vertices", Callable(_host, "_on_create_edge_pressed"))
+	pair_vertices_button = _add_action_tool("pair_verts", "BoneAttachment2D", "Pair Verts", "Pair the selected vertices so moving any one moves all the others (toggle)", Callable(_host, "_on_pair_vertices_pressed"))
 	edge_insert_button = _add_action_tool("insert", "EditorHandleAdd", "Insert Vert", "Hover an edge of the active Polygon layer to ghost a new vertex; LMB inserts it", Callable(_host, "_on_edge_insert_toggled"), true)
-	_add_action_tool("compact", "Clear", "Prune", "Remove orphaned vertices from the Blender layer", Callable(_host, "_on_compact_pressed"))
-	_add_action_tool("triangle_cut", "ToolTriangle", "Split Triangle", "Subdivide selected triangles in the Blender layer", Callable(_host, "_on_triangle_cut_pressed"))
+	_add_action_tool("triangle_cut", "ToolTriangle", "Extract Triangle", "Detach selected triangles so they no longer share vertices", Callable(_host, "_on_triangle_cut_pressed"))
 
 
 func _build_right_island(canvas_stack: Control) -> void:
@@ -272,7 +297,9 @@ func _build_right_island(canvas_stack: Control) -> void:
 	right_island.offset_left = -292.0
 	right_island.offset_right = -16.0
 	right_island.offset_top = 16.0
-	right_island.offset_bottom = 380.0
+	# Height tracks content — see _resize_right_island_to_content(), called on
+	# every layers/selection refresh.
+	right_island.offset_bottom = right_island.offset_top
 	canvas_stack.add_child(right_island)
 
 	var box := VBoxContainer.new()
@@ -285,11 +312,14 @@ func _build_right_island(canvas_stack: Control) -> void:
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(spacer)
-	var add_btn := Button.new()
+	var add_btn := MenuButton.new()
 	add_btn.text = "+"
-	add_btn.tooltip_text = "Add a new Polygon layer"
+	add_btn.tooltip_text = "Add a new layer"
 	add_btn.custom_minimum_size = Vector2(28, 24)
-	add_btn.pressed.connect(Callable(_host, "_on_new_polygon_pressed"))
+	var add_popup := add_btn.get_popup()
+	add_popup.add_item("New Blender Layer", 0)
+	add_popup.add_item("New Polygon Layer", 1)
+	add_popup.id_pressed.connect(_on_add_layer_menu_id_pressed)
 	header.add_child(add_btn)
 
 	layers_list = VBoxContainer.new()
@@ -318,6 +348,15 @@ func _build_right_island(canvas_stack: Control) -> void:
 	selection_metrics.columns = 2
 	selection_metrics.add_theme_constant_override("h_separation", 20)
 	selection_inspector.add_child(selection_metrics)
+
+
+func _on_add_layer_menu_id_pressed(id: int) -> void:
+	if _host == null:
+		return
+	if id == 0:
+		_host.call("_on_new_blender_layer_pressed")
+	else:
+		_host.call("_on_new_polygon_pressed")
 
 
 func _build_paint_dock(canvas_stack: Control) -> void:
@@ -354,21 +393,34 @@ func _build_paint_dock(canvas_stack: Control) -> void:
 		_recent_swatch_buttons.append(btn)
 
 
-func _build_cursor_hud(canvas_stack: Control) -> void:
-	bottom_right_island = make_floating_panel()
-	bottom_right_island.anchor_left = 1.0
-	bottom_right_island.anchor_right = 1.0
-	bottom_right_island.anchor_top = 1.0
-	bottom_right_island.anchor_bottom = 1.0
-	bottom_right_island.offset_left = -332.0
-	bottom_right_island.offset_right = -16.0
-	bottom_right_island.offset_top = -58.0
-	bottom_right_island.offset_bottom = -20.0
-	canvas_stack.add_child(bottom_right_island)
+# Accent-tinted "pressed" style so a toggled button reads as clearly active —
+# Godot's native pressed look is too subtle against the dark panel.
+static func toggle_pressed_style(accent: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(accent.r, accent.g, accent.b, 0.35)
+	sb.border_color = accent
+	sb.border_width_left = 1
+	sb.border_width_right = 1
+	sb.border_width_top = 1
+	sb.border_width_bottom = 1
+	sb.corner_radius_top_left = 4
+	sb.corner_radius_top_right = 4
+	sb.corner_radius_bottom_left = 4
+	sb.corner_radius_bottom_right = 4
+	return sb
 
-	cursor_hud_label = Label.new()
-	cursor_hud_label.add_theme_color_override("font_color", TEXT_DIM)
-	bottom_right_island.add_child(cursor_hud_label)
+
+func _apply_toggle_highlight(btn: Button, accent: Color) -> void:
+	btn.add_theme_stylebox_override("pressed", toggle_pressed_style(accent))
+	btn.add_theme_stylebox_override("hover_pressed", toggle_pressed_style(accent))
+	btn.add_theme_color_override("font_pressed_color", TEXT_BRIGHT)
+	btn.add_theme_color_override("font_hover_pressed_color", TEXT_BRIGHT)
+
+
+func _resize_right_island_to_content() -> void:
+	if right_island == null:
+		return
+	right_island.offset_bottom = right_island.offset_top + right_island.get_combined_minimum_size().y
 
 
 func _add_mode_button(parent: VBoxContainer, mode: int, icon_name: String, label: String, tooltip: String) -> Button:
@@ -384,6 +436,7 @@ func _add_mode_button(parent: VBoxContainer, mode: int, icon_name: String, label
 	var theme := EditorInterface.get_editor_theme()
 	if theme and theme.has_icon(icon_name, "EditorIcons"):
 		btn.icon = theme.get_icon(icon_name, "EditorIcons")
+	_apply_toggle_highlight(btn, ACCENT_BLUE)
 	btn.pressed.connect(Callable(_host, "_on_mode_button_pressed").bind(mode))
 	parent.add_child(btn)
 	return btn
@@ -392,6 +445,7 @@ func _add_mode_button(parent: VBoxContainer, mode: int, icon_name: String, label
 func _add_preview_tool(preview_mode: int, icon_name: String, text: String, tooltip: String) -> Button:
 	var btn := _tool_button(icon_name, text, tooltip)
 	btn.toggle_mode = true
+	_apply_toggle_highlight(btn, ACCENT_BLUE)
 	btn.toggled.connect(Callable(_host, "_on_preview_button_toggled").bind(preview_mode))
 	_tools_box.add_child(btn)
 	preview_buttons[preview_mode] = btn
@@ -403,6 +457,7 @@ func _add_action_tool(tool: String, icon_name: String, text: String, tooltip: St
 	btn.set_meta("tool", tool)
 	btn.toggle_mode = toggle
 	if toggle:
+		_apply_toggle_highlight(btn, ACCENT_BLUE)
 		btn.toggled.connect(handler)
 	else:
 		btn.pressed.connect(handler)
@@ -431,25 +486,68 @@ func _set_preview_button(preview_mode: int, enabled: bool, pressed: bool) -> voi
 
 
 func _make_layer_row(layer_index: int, title: String, detail: String, poly_position: int) -> Control:
+	var is_blender: bool = layer_index < 0
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 6)
+
 	var swatch := ColorRect.new()
 	swatch.custom_minimum_size = Vector2(4, 46)
 	if poly_position >= 0:
 		swatch.color = EditSession.layer_outline_color(poly_position)
 	else:
-		swatch.color = Color(TEXT_MUTE.r, TEXT_MUTE.g, TEXT_MUTE.b, 0.5)
+		# Distinct (desaturated) swatch per Blender layer so N of them read apart.
+		var group: int = -layer_index - 1
+		var c: Color = EditSession.layer_outline_color(group)
+		swatch.color = Color.from_hsv(c.h, 0.30, 0.85, 0.9)
 	row.add_child(swatch)
+
+	# Visibility toggle (editor-only show/hide).
+	var hidden: bool = _session != null and _session.is_layer_hidden(layer_index)
+	var eye := Button.new()
+	eye.flat = true
+	eye.toggle_mode = true
+	eye.custom_minimum_size = Vector2(26, 46)
+	eye.tooltip_text = "Hide layer in the editor" if not hidden else "Show layer in the editor"
+	eye.set_pressed_no_signal(not hidden)
+	var theme := EditorInterface.get_editor_theme()
+	var eye_icon := "GuiVisibilityVisible" if not hidden else "GuiVisibilityHidden"
+	if theme and theme.has_icon(eye_icon, "EditorIcons"):
+		eye.icon = theme.get_icon(eye_icon, "EditorIcons")
+	else:
+		eye.text = "o" if not hidden else "-"
+	eye.pressed.connect(Callable(_host, "_on_layer_visibility_toggled").bind(layer_index))
+	row.add_child(eye)
+
+	# Border (outline ring) toggle — independent of the eye and the global
+	# Borders chip.
+	var border_hidden: bool = _session != null and _session.is_layer_border_hidden(layer_index)
+	var border_btn := Button.new()
+	border_btn.flat = true
+	border_btn.toggle_mode = true
+	border_btn.custom_minimum_size = Vector2(26, 46)
+	border_btn.tooltip_text = "Hide this layer's border" if not border_hidden else "Show this layer's border"
+	border_btn.set_pressed_no_signal(not border_hidden)
+	var border_icon := "CanvasItem" if not border_hidden else "GuiVisibilityHidden"
+	if theme and theme.has_icon(border_icon, "EditorIcons"):
+		border_btn.icon = theme.get_icon(border_icon, "EditorIcons")
+	else:
+		border_btn.text = "▢" if not border_hidden else "-"
+	border_btn.pressed.connect(Callable(_host, "_on_layer_border_toggled").bind(layer_index))
+	row.add_child(border_btn)
+
 	var btn := Button.new()
 	btn.toggle_mode = true
 	btn.button_group = _layer_button_group
 	btn.text = "%s\n%s" % [title, detail]
 	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	btn.custom_minimum_size = Vector2(204, 46)
+	btn.custom_minimum_size = Vector2(150, 46)
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_apply_toggle_highlight(btn, ACCENT_CYAN)
 	btn.pressed.connect(Callable(_host, "_on_layer_button_pressed").bind(layer_index))
 	btn.set_pressed_no_signal(_session != null and _session.active_layer_index == layer_index)
+	btn.tooltip_text = "Left click to select - double-click to rename"
 	if poly_position >= 0:
-		btn.tooltip_text = "Left click to select layer - drag to reorder"
+		btn.tooltip_text = "Left click to select - double-click to rename - drag to reorder"
 		btn.set_drag_forwarding(
 			Callable(self, "_layer_get_drag_data").bind(layer_index),
 			Callable(self, "_layer_can_drop_data").bind(layer_index),
@@ -457,20 +555,49 @@ func _make_layer_row(layer_index: int, title: String, detail: String, poly_posit
 		)
 	_layer_buttons[layer_index] = btn
 	row.add_child(btn)
-	var eye := Button.new()
-	eye.text = "o"
-	eye.tooltip_text = "Layer visibility placeholder"
-	eye.disabled = true
-	eye.custom_minimum_size = Vector2(28, 28)
-	row.add_child(eye)
-	if poly_position >= 0:
-		var del := Button.new()
-		del.text = "x"
-		del.tooltip_text = "Delete layer"
-		del.custom_minimum_size = Vector2(28, 28)
-		del.pressed.connect(Callable(_host, "_on_layer_delete_pressed").bind(layer_index))
-		row.add_child(del)
+
+	# Inline rename: a hidden LineEdit swapped in on double-click of the button.
+	var editor := LineEdit.new()
+	editor.text = title
+	editor.visible = false
+	editor.custom_minimum_size = Vector2(150, 46)
+	editor.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	editor.select_all_on_focus = true
+	row.add_child(editor)
+	btn.gui_input.connect(_on_layer_button_gui_input.bind(btn, editor))
+	editor.text_submitted.connect(_on_layer_rename_committed.bind(layer_index, editor, btn))
+	editor.focus_exited.connect(_on_layer_rename_canceled.bind(editor, btn))
+
+	# Delete (every layer; the session refuses to remove the last Blender layer).
+	var del := Button.new()
+	del.text = "x"
+	del.tooltip_text = "Delete layer"
+	del.custom_minimum_size = Vector2(28, 28)
+	del.pressed.connect(Callable(_host, "_on_layer_delete_pressed").bind(layer_index))
+	row.add_child(del)
 	return row
+
+
+func _on_layer_button_gui_input(event: InputEvent, btn: Button, editor: LineEdit) -> void:
+	if event is InputEventMouseButton and event.double_click and event.button_index == MOUSE_BUTTON_LEFT:
+		btn.visible = false
+		editor.visible = true
+		editor.grab_focus()
+		editor.call_deferred("select_all")
+
+
+func _on_layer_rename_committed(new_text: String, layer_index: int, editor: LineEdit, btn: Button) -> void:
+	editor.visible = false
+	btn.visible = true
+	if _host != null:
+		_host.call("_on_layer_rename_submitted", layer_index, new_text)
+
+
+func _on_layer_rename_canceled(editor: LineEdit, btn: Button) -> void:
+	# Focus loss without submit reverts to the button (no rename).
+	if editor.visible:
+		editor.visible = false
+		btn.visible = true
 
 
 func _layer_get_drag_data(_at_position: Vector2, layer_index: int) -> Variant:
@@ -495,7 +622,7 @@ func _layer_get_drag_data(_at_position: Vector2, layer_index: int) -> Variant:
 	sb.content_margin_bottom = 4
 	preview.add_theme_stylebox_override("panel", sb)
 	var lbl := Label.new()
-	lbl.text = "Polygon #%d" % layer_index
+	lbl.text = _session.polygon_layer_name(layer_index) if _session != null else "Polygon #%d" % layer_index
 	lbl.add_theme_color_override("font_color", TEXT_BRIGHT)
 	preview.add_child(lbl)
 	src.set_drag_preview(preview)
@@ -547,6 +674,7 @@ func _muted_label(text: String) -> Label:
 
 func _clear_children(parent: Node) -> void:
 	for child in parent.get_children():
+		parent.remove_child(child)
 		child.queue_free()
 
 

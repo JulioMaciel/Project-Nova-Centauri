@@ -62,20 +62,108 @@ static func commit_new_poly_triangle(session, world_center: Vector2, size: float
 
 # ---- Y : stitch new vertex into existing edge ---------------------------
 
+# Canonical (order-independent) key for an undirected vertex pair.
+static func _edge_key_int(a: int, b: int) -> String:
+	return "%d_%d" % [a, b] if a <= b else "%d_%d" % [b, a]
+
+
+# Edge keys that lie on the *exterior* boundary of the Blender shape: those
+# referenced by exactly one Blender triangle. An interior edge shared by two
+# triangles is referenced twice and is excluded, so stitch can only attach to
+# silhouette edges (the apex side is then unambiguously "inside the shape").
+static func _blender_boundary_keys(session) -> Dictionary:
+	var counts: Dictionary = {}
+	var polys: Array = session.current_polygons()
+	var kind: PackedByteArray = session.layer_kind
+	for entry_idx in polys.size():
+		if entry_idx >= kind.size() or kind[entry_idx] != session.LAYER_KIND_BLENDER:
+			continue
+		var tri = polys[entry_idx]
+		if not (tri is PackedInt32Array) or tri.size() != 3:
+			continue
+		for k in 3:
+			var key: String = _edge_key_int(tri[k], tri[(k + 1) % 3])
+			counts[key] = int(counts.get(key, 0)) + 1
+	var boundary: Dictionary = {}
+	for key in counts:
+		if counts[key] == 1:
+			boundary[key] = true
+	return boundary
+
+
 static func find_nearest_edge_world(session, world_pos: Vector2, max_world_dist: float) -> int:
 	if not session.has_target():
 		return -1
 	var pts: PackedVector2Array = session.current_polygon()
 	var ec: int = session.edge_count()
+	var kind: PackedByteArray = session.layer_kind
+	var boundary: Dictionary = _blender_boundary_keys(session)
 	var best := -1
 	var best_dist := max_world_dist
 	for e in ec:
+		# Stitch attaches to existing Tri triangles only. The edge cache
+		# spans every layer, so filter out edges owned by Polygon outlines.
+		var entry: int = session.layer_for_edge(e)
+		if entry < 0 or entry >= kind.size() or kind[entry] != session.LAYER_KIND_BLENDER:
+			continue
 		var ep: Vector2i = session.edge_endpoints(e)
+		# Exterior-only: skip interior edges shared by two Blender triangles, so
+		# a stitch always grows the silhouette rather than splitting the shape.
+		if not boundary.has(_edge_key_int(ep.x, ep.y)):
+			continue
 		var d := _point_to_segment_distance(world_pos, pts[ep.x], pts[ep.y])
 		if d < best_dist:
 			best_dist = d
 			best = e
 	return best
+
+
+# The apex (third vertex) of the Blender triangle that owns `edge_idx` — i.e.
+# the "inside the shape" direction for that edge. Returns a Vector2 with NAN
+# components when the owner can't be resolved (degenerate / non-triangle entry).
+static func _stitch_edge_apex(session, edge_idx: int) -> Vector2:
+	var entry: int = session.layer_for_edge(edge_idx)
+	var polys: Array = session.current_polygons()
+	if entry < 0 or entry >= polys.size():
+		return Vector2(NAN, NAN)
+	var tri = polys[entry]
+	if not (tri is PackedInt32Array) or tri.size() != 3:
+		return Vector2(NAN, NAN)
+	var ep: Vector2i = session.edge_endpoints(edge_idx)
+	var pts: PackedVector2Array = session.current_polygon()
+	for vi in tri:
+		if vi != ep.x and vi != ep.y:
+			return pts[vi]
+	return Vector2(NAN, NAN)
+
+
+# Keeps a stitched vertex on the *outside* of the targeted edge, so a stitch
+# never folds a triangle back into the shape. If `world_pos` lands on the same
+# half-plane as the owning triangle's apex (i.e. inside), it is reflected across
+# the edge line to the opposite side; otherwise it is returned unchanged.
+static func clamp_outside_edge(session, edge_idx: int, world_pos: Vector2) -> Vector2:
+	if edge_idx < 0 or edge_idx >= session.edge_count():
+		return world_pos
+	var apex: Vector2 = _stitch_edge_apex(session, edge_idx)
+	if is_nan(apex.x):
+		return world_pos
+	var ep: Vector2i = session.edge_endpoints(edge_idx)
+	var pts: PackedVector2Array = session.current_polygon()
+	var a: Vector2 = pts[ep.x]
+	var b: Vector2 = pts[ep.y]
+	var edge: Vector2 = b - a
+	var len_sq: float = edge.length_squared()
+	if len_sq <= 0.0001:
+		return world_pos
+	# `cross` is the signed perpendicular offset from the edge line; matching
+	# signs put the cursor and the apex on the same (inside) side.
+	var apex_side: float = edge.cross(apex - a)
+	var cursor_side: float = edge.cross(world_pos - a)
+	if apex_side * cursor_side <= 0.0:
+		return world_pos
+	var t: float = (world_pos - a).dot(edge) / len_sq
+	var foot: Vector2 = a + edge * t
+	return foot * 2.0 - world_pos
 
 
 static func stitch_ghost(session, edge_idx: int, new_vert_pos: Vector2) -> PackedVector2Array:
@@ -94,7 +182,15 @@ static func commit_stitch(session, edge_idx: int, world_pos: Vector2) -> bool:
 		return false
 	if edge_idx < 0 or edge_idx >= session.edge_count():
 		return false
+	# Stitch grows the shape outward only — force the new vertex onto the
+	# outside of the edge so it can never fold a triangle into the shape, even
+	# if a caller passes an un-clamped cursor position.
 	var ep: Vector2i = session.edge_endpoints(edge_idx)
+	# Exterior-only: a stitch may attach to a silhouette edge (owned by a single
+	# Blender triangle) but never to an interior edge shared by two.
+	if not _blender_boundary_keys(session).has(_edge_key_int(ep.x, ep.y)):
+		return false
+	world_pos = clamp_outside_edge(session, edge_idx, world_pos)
 	var pts: PackedVector2Array = session.current_polygon()
 	var colors: PackedColorArray = session.current_vertex_colors()
 	var uvs: PackedVector2Array = session.current_uv()
@@ -158,9 +254,16 @@ static func cut_ghost_line(session, face_idx: int, edge_k: int, t: float) -> Pac
 
 
 static func commit_cut(session, face_idx: int, edge_k: int, t: float) -> bool:
-	if not session.has_target() or not session.is_triangle_bag():
+	if not session.has_target():
 		return false
 	if face_idx < 0 or face_idx >= session.face_count():
+		return false
+	# Slice is Blender-only. The face cache spans every layer, so a face that
+	# belongs to a Polygon entry must be rejected here — `is_triangle_bag()`
+	# only reflects the *active* layer, and a 3-vertex Polygon entry would
+	# otherwise pass the `size() == 3` check below and get cut as if it were a
+	# Blender triangle (corrupting the wrong layer via face/entry aliasing).
+	if not session.face_is_blender(face_idx):
 		return false
 	var polys_old: Array = session.current_polygons()
 	if face_idx >= polys_old.size():

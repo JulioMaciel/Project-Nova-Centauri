@@ -106,11 +106,15 @@ static func stage_uv_change(art: Resource, ur: EditorUndoRedoManager,
 static func stage_polygons_change(art: Resource, ur: EditorUndoRedoManager,
 		new_polygons: Array, _old_polygons: Array,
 		new_kind: PackedByteArray, _old_kind: PackedByteArray,
-		skip_undo: bool = false) -> void:
+		skip_undo: bool = false,
+		new_groups: PackedInt32Array = PackedInt32Array()) -> void:
 	if art == null:
 		return
 	var new_tri: Array[PackedInt32Array] = []
 	var new_poly: Array[PackedInt32Array] = []
+	# Parallel to new_tri: the Blender-layer group of each kept triangle, read
+	# from `new_groups` (which is parallel to new_polygons). Missing → group 0.
+	var new_tri_groups := PackedInt32Array()
 	for i in new_polygons.size():
 		var entry: Variant = new_polygons[i]
 		if not (entry is PackedInt32Array):
@@ -118,15 +122,19 @@ static func stage_polygons_change(art: Resource, ur: EditorUndoRedoManager,
 		var k: int = LAYER_KIND_BLENDER if i >= new_kind.size() else new_kind[i]
 		if k == LAYER_KIND_BLENDER:
 			new_tri.append(entry)
+			new_tri_groups.append(new_groups[i] if i < new_groups.size() else 0)
 		else:
 			new_poly.append(entry)
 	ur.add_do_property(art, "blender_layer", new_tri)
+	ur.add_do_property(art, "blender_layer_groups", new_tri_groups)
 	ur.add_do_property(art, "polygon_layers", new_poly)
 	ur.add_do_method(art, "emit_changed")
 	if skip_undo:
 		return
 	var old_tri: Array[PackedInt32Array] = art.blender_layer.duplicate(true)
+	var old_tri_groups: PackedInt32Array = art.blender_layer_groups.duplicate()
 	var old_poly: Array[PackedInt32Array] = art.polygon_layers.duplicate(true)
 	ur.add_undo_property(art, "blender_layer", old_tri)
+	ur.add_undo_property(art, "blender_layer_groups", old_tri_groups)
 	ur.add_undo_property(art, "polygon_layers", old_poly)
 	ur.add_undo_method(art, "emit_changed")

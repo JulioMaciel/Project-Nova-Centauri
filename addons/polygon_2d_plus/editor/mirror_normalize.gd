@@ -42,7 +42,8 @@ static func build_mirrored_state(
 		polygons: Array,
 		layer_kind: PackedByteArray,
 		axis_x: float,
-		default_color: Color = Color(1.0, 1.0, 1.0, 1.0)) -> Dictionary:
+		default_color: Color = Color(1.0, 1.0, 1.0, 1.0),
+		blender_group: PackedInt32Array = PackedInt32Array()) -> Dictionary:
 	var n: int = polygon.size()
 	var has_uv: bool = uv.size() > 0
 
@@ -145,6 +146,10 @@ static func build_mirrored_state(
 	# reverse-wound mirror; entries with any RIGHT vertex drop entirely.
 	var new_polygons: Array = []
 	var new_kind := PackedByteArray()
+	# Parallel to new_polygons: each authoritative entry keeps its source
+	# Blender group; its spawned mirror copy carries the same group so the two
+	# hide / recolor together. Polygon entries carry -1.
+	var new_groups := PackedInt32Array()
 	var entry_remap := PackedInt32Array()
 	entry_remap.resize(polygons.size())
 	for i in entry_remap.size():
@@ -164,6 +169,9 @@ static func build_mirrored_state(
 		if not all_kept:
 			continue
 		var k_tag: int = layer_kind[entry_idx] if entry_idx < layer_kind.size() else _infer_kind(pe)
+		var src_group: int = -1
+		if k_tag == LAYER_KIND_BLENDER:
+			src_group = blender_group[entry_idx] if entry_idx < blender_group.size() else 0
 
 		# Authoritative entry: remap indices.
 		var remapped := PackedInt32Array()
@@ -212,6 +220,7 @@ static func build_mirrored_state(
 		entry_remap[entry_idx] = new_polygons.size()
 		new_polygons.append(remapped)
 		new_kind.append(k_tag)
+		new_groups.append(src_group)
 
 		# Skip the mirror copy for entries that are entirely on-axis (the
 		# entry mirrors back to itself).
@@ -233,6 +242,7 @@ static func build_mirrored_state(
 		mirror_entry.reverse()
 		new_polygons.append(mirror_entry)
 		new_kind.append(k_tag)
+		new_groups.append(src_group)
 
 	return {
 		"polygon": new_polygon,
@@ -240,6 +250,7 @@ static func build_mirrored_state(
 		"uv": new_uv,
 		"polygons": new_polygons,
 		"layer_kind": new_kind,
+		"blender_group": new_groups,
 		"vertex_remap": vertex_remap,
 		"entry_remap": entry_remap,
 		"mirror_index": mirror_index,

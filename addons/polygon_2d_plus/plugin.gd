@@ -65,23 +65,24 @@ func _register_editor_settings() -> void:
 	const WIDTH_HINT := "0.5,8.0,0.1"
 	const RADIUS_HINT := "1.0,12.0,0.25"
 
+	# Hover = dark gold, selection = blue (see canvas_view.gd HOVER_GOLD).
 	_register_color(es, "polygon_2d_plus/edges/color",         Color(0.0, 0.0, 0.0, 0.85))
 	_register_float(es, "polygon_2d_plus/edges/width",         1.0, WIDTH_HINT)
-	_register_color(es, "polygon_2d_plus/edges/hover_color",   Color(1.0, 0.55, 0.15, 1.0))
+	_register_color(es, "polygon_2d_plus/edges/hover_color",   Color(0.80, 0.58, 0.10, 1.0))
 	_register_float(es, "polygon_2d_plus/edges/hover_width",   4.0, WIDTH_HINT)
 	_register_color(es, "polygon_2d_plus/edges/select_color",  Color(0.3, 0.7, 1.0, 1.0))
 	_register_float(es, "polygon_2d_plus/edges/select_width",  5.0, WIDTH_HINT)
 
 	_register_color(es, "polygon_2d_plus/vertices/color",        Color(0.7, 0.85, 1.0, 0.75))
-	_register_color(es, "polygon_2d_plus/vertices/hover_color",  Color(1.0, 0.55, 0.15, 1.0))
+	_register_color(es, "polygon_2d_plus/vertices/hover_color",  Color(0.80, 0.58, 0.10, 1.0))
 	_register_color(es, "polygon_2d_plus/vertices/select_color", Color(0.3, 0.7, 1.0, 1.0))
-	_register_float(es, "polygon_2d_plus/vertices/radius",       2.5, RADIUS_HINT)
+	_register_float(es, "polygon_2d_plus/vertices/radius",       5.0, RADIUS_HINT)
 
-	_register_color(es, "polygon_2d_plus/faces/hover_color",  Color(1.0, 0.55, 0.15, 0.32))
+	_register_color(es, "polygon_2d_plus/faces/hover_color",  Color(0.80, 0.58, 0.10, 0.32))
 	_register_color(es, "polygon_2d_plus/faces/select_color", Color(0.3, 0.7, 1.0, 0.45))
 
-	_register_color(es, "polygon_2d_plus/layers/outline_color", Color(1.0, 0.4, 0.7, 1.0))
-	_register_float(es, "polygon_2d_plus/layers/outline_width", 1.5, WIDTH_HINT)
+	# Polygon-layer outline width is configured in the plugin folder
+	# (editor/view_config_storage.gd → view_config.json), not here.
 
 
 func _register_color(es: EditorSettings, key: String, default: Color) -> void:

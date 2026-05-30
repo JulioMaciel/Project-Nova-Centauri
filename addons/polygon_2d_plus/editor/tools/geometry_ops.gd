@@ -5,6 +5,8 @@ extends RefCounted
 # Each entry point returns true on success (action committed to undo_redo) and
 # false when there was nothing to do.
 
+const VertexPairing := preload("res://addons/polygon_2d_plus/editor/vertex_pairing.gd")
+
 
 # ---- Default triangle helper (used by empty-state overlays) -------------
 
@@ -57,6 +59,7 @@ static func remove_selected_faces(session) -> bool:
 
 	var polys_new: Array = []
 	var new_kind := PackedByteArray()
+	var new_groups := PackedInt32Array()
 	for i in polys_old.size():
 		if entries_to_drop.has(i):
 			continue
@@ -68,6 +71,7 @@ static func remove_selected_faces(session) -> bool:
 			var entry: Variant = polys_old[i]
 			var sz: int = (entry as PackedInt32Array).size() if entry is PackedInt32Array else 0
 			new_kind.append(session.LAYER_KIND_BLENDER if sz == 3 else session.LAYER_KIND_POLYGON)
+		new_groups.append(session.group_of_entry(i))
 
 	var pts_old: PackedVector2Array = session.current_polygon()
 	var colors_old: PackedColorArray = session.current_vertex_colors()
@@ -99,10 +103,11 @@ static func remove_selected_faces(session) -> bool:
 	session.stage_vertex_colors_change(ur, colors_new, colors_old)
 	if uvs_old.size() > 0:
 		session.stage_uv_change(ur, uvs_new, uvs_old)
-	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, old_kind)
+	session.stage_polygons_change(ur, polys_new, polys_old, new_kind, old_kind, false, new_groups)
 	if new_active != old_active:
 		ur.add_do_method(session, "_apply_layer_arrays_state", new_kind, new_active)
 		ur.add_undo_method(session, "_apply_layer_arrays_state", old_kind, old_active)
+	_stage_pair_remap(session, ur, compact_result.remap)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated(action_name)
@@ -159,6 +164,17 @@ static func remove_polygon_layer(session, layer_index: int) -> bool:
 	var ur: EditorUndoRedoManager = session.undo_redo
 	var action_name := "PolyPlus: Remove Polygon Layer"
 	ur.create_action(action_name)
+	# Keep polygon_layer_names aligned: drop the removed layer's name.
+	var del_pos: int = session._polygon_position_of_entry(layer_index)
+	if del_pos >= 0:
+		var old_pnames: Array[String] = []
+		for nm in session.edited_resource.polygon_layer_names:
+			old_pnames.append(String(nm))
+		if del_pos < old_pnames.size():
+			var new_pnames: Array[String] = old_pnames.duplicate()
+			new_pnames.remove_at(del_pos)
+			ur.add_do_property(session.edited_resource, "polygon_layer_names", new_pnames)
+			ur.add_undo_property(session.edited_resource, "polygon_layer_names", old_pnames)
 	session.stage_polygon_change(ur, pts_new, pts_old)
 	session.stage_vertex_colors_change(ur, colors_new, colors_old)
 	if uvs_old.size() > 0:
@@ -167,6 +183,7 @@ static func remove_polygon_layer(session, layer_index: int) -> bool:
 	if new_active != old_active:
 		ur.add_do_method(session, "_apply_layer_arrays_state", new_kind, new_active)
 		ur.add_undo_method(session, "_apply_layer_arrays_state", old_kind, old_active)
+	_stage_pair_remap(session, ur, compact_result.remap)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated(action_name)
@@ -194,6 +211,7 @@ static func compact(session) -> bool:
 	if uvs_old.size() > 0:
 		session.stage_uv_change(ur, compact_result.uvs, uvs_old)
 	session.stage_polygons_change(ur, compact_result.polys, polys_old, session.layer_kind, session.layer_kind)
+	_stage_pair_remap(session, ur, compact_result.remap)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated(action_name)
@@ -240,7 +258,20 @@ static func _compact_using_polys(
 			t.push_back(remap[v])
 		if ok:
 			new_polys.append(t)
-	return {"pts": new_pts, "colors": new_colors, "uvs": new_uvs, "polys": new_polys}
+	return {"pts": new_pts, "colors": new_colors, "uvs": new_uvs, "polys": new_polys, "remap": remap}
+
+
+# Stage a vertex-pair remap through `table` onto the open undo action. No-op
+# when the remapped array is unchanged (no pair touched a dropped vertex).
+static func _stage_pair_remap(session, ur: EditorUndoRedoManager, table: PackedInt32Array) -> void:
+	var old_pairs: PackedInt32Array = session.edited_resource.vertex_pairs
+	var new_pairs: PackedInt32Array = VertexPairing.remap_with_table(old_pairs, table)
+	if new_pairs == old_pairs:
+		return
+	ur.add_do_property(session.edited_resource, "vertex_pairs", new_pairs)
+	ur.add_undo_property(session.edited_resource, "vertex_pairs", old_pairs)
+	ur.add_do_method(session, "_apply_paired_state", new_pairs)
+	ur.add_undo_method(session, "_apply_paired_state", old_pairs)
 
 
 # ---- Triangle Cut: each triangle gets its own vertex copies --------------
@@ -283,7 +314,7 @@ static func triangle_cut(session) -> bool:
 		return false
 
 	var ur: EditorUndoRedoManager = session.undo_redo
-	var action_name := "PolyPlus: Triangle Cut"
+	var action_name := "PolyPlus: Extract Triangles"
 	ur.create_action(action_name)
 	session.stage_polygon_change(ur, new_pts, pts_old)
 	session.stage_vertex_colors_change(ur, new_colors, colors_old)
@@ -354,16 +385,23 @@ static func merge_selected_verts(session) -> bool:
 		remap[d] = keeper_new
 
 	var new_polys: Array = []
-	for p in polys_old:
+	var new_kind := PackedByteArray()
+	var new_groups := PackedInt32Array()
+	for entry_idx in polys_old.size():
+		var p: Variant = polys_old[entry_idx]
 		if not (p is PackedInt32Array):
 			continue
-		if p.size() != 3:
-			new_polys.append(p.duplicate())
+		if (p as PackedInt32Array).size() != 3:
+			new_polys.append((p as PackedInt32Array).duplicate())
+			new_kind.append(session.layer_kind[entry_idx] if entry_idx < session.layer_kind.size() else session.LAYER_KIND_POLYGON)
+			new_groups.append(session.group_of_entry(entry_idx))
 			continue
 		var nt := PackedInt32Array([remap[p[0]], remap[p[1]], remap[p[2]]])
 		if nt[0] == nt[1] or nt[1] == nt[2] or nt[0] == nt[2]:
 			continue  # degenerate, drop
 		new_polys.append(nt)
+		new_kind.append(session.LAYER_KIND_BLENDER)
+		new_groups.append(session.group_of_entry(entry_idx))
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	var action_name := "PolyPlus: Merge Vertices"
@@ -372,7 +410,7 @@ static func merge_selected_verts(session) -> bool:
 	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
 		session.stage_uv_change(ur, new_uvs, uvs_old)
-	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind)
+	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind, false, new_groups)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated(action_name)
@@ -637,12 +675,20 @@ static func _subdivide_triangle_bag(session, pts_old, colors_old, uvs_old, polys
 	if edge_to_mid.is_empty():
 		return false
 
-	# Re-emit triangles, splitting per the subdivided-edge mask.
+	# Re-emit triangles, splitting per the subdivided-edge mask. `new_groups`
+	# tracks the Blender group of each emitted entry (every split fragment
+	# inherits its source triangle's group).
 	var new_polys: Array = []
-	for poly in polys_old:
-		if not (poly is PackedInt32Array) or poly.size() != 3:
+	var new_groups := PackedInt32Array()
+	for entry_idx in polys_old.size():
+		var poly: Variant = polys_old[entry_idx]
+		var src_group: int = session.group_of_entry(entry_idx)
+		var emit_start: int = new_polys.size()
+		if not (poly is PackedInt32Array) or (poly as PackedInt32Array).size() != 3:
 			if poly is PackedInt32Array:
-				new_polys.append(poly.duplicate())
+				new_polys.append((poly as PackedInt32Array).duplicate())
+			for _j in range(emit_start, new_polys.size()):
+				new_groups.append(src_group)
 			continue
 		var v0: int = poly[0]
 		var v1: int = poly[1]
@@ -686,6 +732,8 @@ static func _subdivide_triangle_bag(session, pts_old, colors_old, uvs_old, polys
 				new_polys.append(PackedInt32Array([v0, m01, m20]))
 				new_polys.append(PackedInt32Array([m01, v1, m12]))
 				new_polys.append(PackedInt32Array([m20, m12, v2]))
+		for _j in range(emit_start, new_polys.size()):
+			new_groups.append(src_group)
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	var action_name := "PolyPlus: Subdivide Edges"
@@ -702,7 +750,7 @@ static func _subdivide_triangle_bag(session, pts_old, colors_old, uvs_old, polys
 		var entry: Variant = new_polys[idx]
 		var sz: int = (entry as PackedInt32Array).size() if entry is PackedInt32Array else 0
 		new_kind.append(session.LAYER_KIND_BLENDER if sz == 3 else session.LAYER_KIND_POLYGON)
-	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind)
+	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind, false, new_groups)
 	ur.commit_action()
 	session.notify_polygon_mutated(action_name)
 	return true

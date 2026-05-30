@@ -18,8 +18,18 @@ class_name PolyPlusArt extends Resource
 @export var uv: PackedVector2Array = PackedVector2Array()
 # Each entry is a 3-vertex `PackedInt32Array` (a Blender-layer triangle).
 @export var blender_layer: Array[PackedInt32Array] = []
+# Parallel to `blender_layer`: the Blender-layer index (0..N-1) each triangle
+# belongs to. The singleton Blender layer was split into N independent named
+# layers; this tags which one owns each triangle. A missing / short entry is
+# treated as group 0 by the editor (legacy resources had one Blender layer).
+@export var blender_layer_groups: PackedInt32Array = PackedInt32Array()
+# One display name per Blender layer (index = Blender-layer group). Defaults
+# to ["Blender"] for a single-layer / legacy resource.
+@export var blender_layer_names: Array[String] = []
 # Each entry is an N-vertex `PackedInt32Array` (a closed-loop Polygon outline).
 @export var polygon_layers: Array[PackedInt32Array] = []
+# Parallel to `polygon_layers`: one display name per Polygon layer.
+@export var polygon_layer_names: Array[String] = []
 
 
 # Backward-compat shim: pre-rename `.tres` files serialized these arrays as
@@ -39,6 +49,13 @@ func _set(p: StringName, v) -> bool:
 @export var mirror_enabled: bool = false
 @export var mirror_axis_x: float = 64.0
 @export var locked_verts: PackedInt32Array = PackedInt32Array()
+# Vertex pairs. Flat layout: [a0, b0, a1, b1, ...] with a < b per pair,
+# and the whole array sorted by (a, then b) so equality checks are cheap.
+# Each pair means "these two vertices move together". Connected-component
+# closure is computed at drag time so chains (A↔B↔C) propagate correctly.
+# Distinct from "linked" geometry (Blender's `L` shortcut — that's a
+# transient selection helper based on shared topology, not persisted).
+@export var vertex_pairs: PackedInt32Array = PackedInt32Array()
 
 
 # Flat view of the layers in the order the engine renders them — Blender

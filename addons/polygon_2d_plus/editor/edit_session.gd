@@ -10,8 +10,10 @@ const SessionCache := preload("res://addons/polygon_2d_plus/editor/session_cache
 const SessionUndoOps := preload("res://addons/polygon_2d_plus/editor/session_undo_ops.gd")
 const PolyOutlineOps := preload("res://addons/polygon_2d_plus/editor/tools/poly_outline_ops.gd")
 const VertexLocking := preload("res://addons/polygon_2d_plus/editor/vertex_locking.gd")
+const VertexPairing := preload("res://addons/polygon_2d_plus/editor/vertex_pairing.gd")
 const MirrorNormalize := preload("res://addons/polygon_2d_plus/editor/mirror_normalize.gd")
 const DebugRecorder := preload("res://addons/polygon_2d_plus/editor/debug_recorder.gd")
+const GeometryOps := preload("res://addons/polygon_2d_plus/editor/tools/geometry_ops.gd")
 
 # Single consolidated state signal. Consumers connect once and switch on the
 # hint to dispatch. Payload-carrying data is read directly from session fields.
@@ -29,11 +31,23 @@ const HINT_MIRROR := &"mirror"
 const HINT_TRIANGLE_BAG := &"triangle_bag"
 const HINT_VERTEX_MAGNET := &"vertex_magnet"
 const HINT_LOCKED := &"locked"
+# Vertex-pair graph changed (pair added, removed, or remapped after a
+# vertex deletion). Consumers refresh the dashed-pair overlay and the
+# Pair/Unpair button label.
+const HINT_PAIRED := &"paired"
 const HINT_RECENT_COLORS := &"recent_colors"
 const HINT_POLYGON_MUTATED := &"polygon_mutated"
 # Active layer changed (Blender↔Polygon, or switched among Polygon layers). Consumers
 # refresh the mode-specific toolbar row and any layer-scoped affordances.
 const HINT_ACTIVE_LAYER := &"active_layer"
+# A layer's editor-only show/hide flag was toggled. The canvas redraws to
+# omit hidden layers and the LAYERS panel updates its eye buttons. Visibility
+# is session state, never persisted and never undone.
+const HINT_LAYER_VISIBILITY := &"layer_visibility"
+# The global "show layer borders" flag or a per-layer border flag changed.
+# Canvas redraws the outline rings; the toolbar Borders chip + LAYERS panel
+# refresh. Session state, never persisted / undone.
+const HINT_LAYER_BORDERS := &"layer_borders"
 # Poly-mode "insert vertex on edge hover" toggle changed. The canvas
 # subscribes to refresh the ghost-vertex preview state.
 const HINT_POLY_EDGE_INSERT := &"poly_edge_insert"
@@ -50,12 +64,26 @@ const HINT_DEBUG_RECORDING := &"debug_recording"
 const LAYER_KIND_BLENDER := 0   # 3-vertex triangle belonging to the singleton Blender layer
 const LAYER_KIND_POLYGON := 1  # N-vertex closed outline; one entry per Polygon layer
 
-# Active-layer index sentinel.
-const ACTIVE_LAYER_BLENDER := -1   # the Blender layer is the active layer; values >= 0 index into `polygons` for a Polygon layer
+# Active-layer index encoding:
+#   < 0  → a Blender layer, encoded as -(blender_group + 1). So -1 = Blender
+#          layer 0 (numerically identical to the historical singleton
+#          sentinel), -2 = Blender layer 1, etc.
+#   >= 0 → a Polygon layer, the flat `polygons` entry index of that outline.
+# `ACTIVE_LAYER_BLENDER` is kept as the alias for Blender layer 0 so legacy
+# call sites ("jump to the Blender layer") still resolve to the first one.
+const ACTIVE_LAYER_BLENDER := -1
+
+# "No layer" sentinel for hovered_layer — far outside both the Blender-group
+# (small negatives) and Polygon-entry (non-negative) ranges.
+const NO_LAYER_HOVER := -2147483648
 
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
 const MODE_FACE := 2
+# Layer mode: the selection unit is a whole layer. Reuses the vertex
+# selection array (selected_vertices = union of the selected layers' verts)
+# so the existing drag/paint/nudge pipeline moves a layer as one unit.
+const MODE_LAYER := 3
 
 const PREVIEW_NONE := 0
 const PREVIEW_TRI := 1
@@ -96,11 +124,18 @@ var edit_mode: int = MODE_VERTEX
 var selected_vertices: PackedInt32Array = PackedInt32Array()
 var selected_edges: PackedInt32Array = PackedInt32Array()
 var selected_faces: PackedInt32Array = PackedInt32Array()
+# Layer mode only: the canonical layer indices (entry_to_layer_index encoding:
+# < 0 Blender group, >= 0 Polygon entry) currently selected. `selected_vertices`
+# mirrors the union of these layers' verts so the drag pipeline moves them.
+var selected_layers: PackedInt32Array = PackedInt32Array()
 var snap_value: int = 1
 var frame_size: int = DEFAULT_FRAME_SIZE
 var hovered_vertex: int = -1
 var hovered_edge: int = -1
 var hovered_face: int = -1
+# Layer mode only: the canonical layer index under the cursor, or
+# NO_LAYER_HOVER when none. Drives the whole-layer hover highlight.
+var hovered_layer: int = NO_LAYER_HOVER
 var show_inner_edges: bool = false
 
 var preview_mode: int = PREVIEW_NONE
@@ -118,10 +153,25 @@ var mirror_axis_x: float = 64.0
 # `notify_polygon_mutated`; `stage_polygons_change` splits this flat
 # view back into the resource's `blender_layer` / `polygon_layers` on commit.
 var layer_kind: PackedByteArray = PackedByteArray()
-# Active layer the editor is currently focused on.
-#   ACTIVE_LAYER_BLENDER  → the Blender layer (the union of every free-drawn triangle).
-#   >= 0              → index into `polygons` of the active Poly entry.
+# Parallel to `layer_kind`: for a LAYER_KIND_BLENDER entry, the Blender-layer
+# group (0..N-1) it belongs to; for a LAYER_KIND_POLYGON entry, -1. Always
+# re-derived from `edited_resource.blender_layer_groups` whenever `layer_kind`
+# is rebuilt, so the only writer that needs to be group-aware is
+# `stage_polygons_change` (which writes the resource arrays).
+var blender_group: PackedInt32Array = PackedInt32Array()
+# Active layer the editor is currently focused on. See ACTIVE_LAYER_BLENDER
+# for the encoding (< 0 → Blender layer; >= 0 → Polygon entry index).
 var active_layer_index: int = ACTIVE_LAYER_BLENDER
+# Editor-only per-layer visibility. Keys are canonical layer indices (the
+# value `entry_to_layer_index` returns: < 0 per Blender group, >= 0 per
+# Polygon flat index); presence means "hidden". Never persisted, never
+# part of any undo step — purely a viewing aid.
+var hidden_layers: Dictionary = {}
+# Global toggle for the per-layer colored outline rings (borders). Session-only.
+var show_layer_borders: bool = true
+# Per-layer border hide set, keyed by canonical layer index (same encoding as
+# hidden_layers); presence means "this layer's border is hidden". Session-only.
+var hidden_layer_borders: Dictionary = {}
 # Derived from `active_layer_index`. Kept around so existing consumers
 # (canvas_view / main_screen / geometry_ops / preview_tools) that test
 # `is_triangle_bag()` keep working until later stages move them to layer
@@ -174,6 +224,12 @@ var _mirror_normalize_in_progress: bool = false
 # go through `toggle_locks` which writes both the session dict and the
 # resource property in one undo step.
 var locked_verts: Dictionary = {}
+
+# Vertex-pair adjacency. Maps vertex_idx → PackedInt32Array of partner
+# indices (undirected, so every pair appears twice — once under each side).
+# Synced from `edited_resource.vertex_pairs` on `set_resource` and
+# rebuilt by `_apply_paired_state` on every undo/redo step.
+var pair_adjacency: Dictionary = {}
 
 # Geometry cache rebuilt on set_resource / notify_polygon_mutated.
 # All cache state lives in _cache (SessionCache); queries delegate to it.
@@ -250,6 +306,7 @@ func set_resource(art: Resource) -> void:
 	_sync_mirror_from_resource()
 	_sync_frame_size_from_resource()
 	_sync_locked_from_resource()
+	_sync_paired_from_resource()
 	# Materialize legacy / hand-authored resources BEFORE wiring the
 	# `changed` signal: the materialization fires `emit_changed` so any
 	# PolyPlusInstance in the scene re-syncs, but we don't want that emit
@@ -261,7 +318,11 @@ func set_resource(art: Resource) -> void:
 	# Active layer defaults to Tri on open; it's editor workflow state, not
 	# persisted on the art.
 	active_layer_index = ACTIVE_LAYER_BLENDER
+	hidden_layers.clear()
+	hidden_layer_borders.clear()
+	show_layer_borders = true
 	layer_kind = _derive_layer_kind_from_resource()
+	blender_group = _derive_blender_group_from_resource()
 	_refresh_triangle_bag_from_active_layer()
 	_rebuild_cache()
 	_emit_target_changed_hints()
@@ -346,6 +407,14 @@ func _sync_locked_from_resource() -> void:
 		locked_verts[i] = true
 
 
+func _sync_paired_from_resource() -> void:
+	pair_adjacency = {}
+	if edited_resource == null:
+		return
+	var pairs: PackedInt32Array = edited_resource.vertex_pairs
+	_rebuild_pair_adjacency(pairs)
+
+
 # Build a flat layer_kind array from the resource's split tri/poly arrays
 # so the existing cache builder (`_rebuild_cache`) and provenance helpers
 # (`layer_for_face`, etc.) keep working unchanged in resource mode.
@@ -357,6 +426,23 @@ func _derive_layer_kind_from_resource() -> PackedByteArray:
 		out.append(LAYER_KIND_BLENDER)
 	for _p in edited_resource.polygon_layers:
 		out.append(LAYER_KIND_POLYGON)
+	return out
+
+
+# Build the `blender_group` cache parallel to the flat `layer_kind`: each
+# Blender entry carries its group (from the resource's blender_layer_groups,
+# defaulting to 0 when missing/short — legacy single-layer resources); each
+# Polygon entry carries -1.
+func _derive_blender_group_from_resource() -> PackedInt32Array:
+	var out := PackedInt32Array()
+	if edited_resource == null:
+		return out
+	var groups: PackedInt32Array = edited_resource.blender_layer_groups
+	var count: int = (edited_resource.blender_layer as Array).size()
+	for i in count:
+		out.append(groups[i] if i < groups.size() else 0)
+	for _p in edited_resource.polygon_layers:
+		out.append(-1)
 	return out
 
 
@@ -436,15 +522,245 @@ func stage_uv_change(ur: EditorUndoRedoManager, new_uv: PackedVector2Array, old_
 func stage_polygons_change(ur: EditorUndoRedoManager,
 		new_polygons: Array, old_polygons: Array,
 		new_kind: PackedByteArray, old_kind: PackedByteArray,
-		skip_undo: bool = false) -> void:
-	SessionUndoOps.stage_polygons_change(edited_resource, ur, new_polygons, old_polygons, new_kind, old_kind, skip_undo)
+		skip_undo: bool = false,
+		new_groups: PackedInt32Array = PackedInt32Array()) -> void:
+	# `new_groups` is parallel to `new_polygons` and gives each Blender entry's
+	# group (Polygon entries use -1). Callers that append / reorder / drop
+	# Blender entries mid-array MUST pass it explicitly; everyone else can omit
+	# it and let the positional carry below reproduce the current groups (safe
+	# for in-place edits, polygon-only ops, and tail appends — see
+	# `_carry_blender_groups`).
+	if new_groups.size() != new_polygons.size():
+		new_groups = _carry_blender_groups(new_polygons, new_kind)
+	SessionUndoOps.stage_polygons_change(edited_resource, ur, new_polygons, old_polygons, new_kind, old_kind, skip_undo, new_groups)
+
+
+# Reproduce a group array parallel to `new_polygons` from the session's
+# current `blender_group`, by position. A Blender entry keeps the group at the
+# same flat index (correct for in-place / polygon-only / append-at-tail ops);
+# a Blender entry with no carried value (e.g. a freshly appended triangle)
+# falls back to the active Blender group. Polygon entries get -1.
+func _carry_blender_groups(new_polygons: Array, new_kind: PackedByteArray) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	out.resize(new_polygons.size())
+	var fallback: int = active_blender_group()
+	for i in new_polygons.size():
+		var k: int = LAYER_KIND_BLENDER if i >= new_kind.size() else new_kind[i]
+		if k != LAYER_KIND_BLENDER:
+			out[i] = -1
+		elif i < layer_kind.size() and i < blender_group.size() and layer_kind[i] == LAYER_KIND_BLENDER:
+			out[i] = blender_group[i]
+		else:
+			out[i] = fallback
+	return out
+
+
+# Build a group array parallel to `polys` by reading each entry's group from
+# the session's current `blender_group` at index `i` (Polygon → -1). Used by
+# ops that rebuild `new_polys` 1:1 or by-source from the current entries (e.g.
+# delete / merge / subdivide) — each emitted entry passes its source index.
+func group_of_entry(entry_idx: int) -> int:
+	if entry_idx >= 0 and entry_idx < layer_kind.size() and layer_kind[entry_idx] == LAYER_KIND_BLENDER:
+		return blender_group[entry_idx] if entry_idx < blender_group.size() else 0
+	return -1
 
 
 func _refresh_triangle_bag_from_active_layer() -> void:
 	# Backward-compat shim. Most consumers still call `is_triangle_bag()`;
-	# until they migrate to layer queries, "the active layer is the Blender layer"
-	# is treated as "Triangle Bag mode is on."
-	triangle_bag = active_layer_index == ACTIVE_LAYER_BLENDER
+	# until they migrate to layer queries, "the active layer is a Blender layer"
+	# (any of the N) is treated as "Triangle Bag mode is on."
+	triangle_bag = active_layer_index < 0
+
+
+# ---- Active-layer encoding helpers --------------------------------------
+
+# True when the active layer is one of the N Blender layers (any group).
+func active_is_blender() -> bool:
+	return active_layer_index < 0
+
+
+# The active Blender-layer group (0..N-1). Only meaningful when
+# active_is_blender(); returns 0 otherwise.
+func active_blender_group() -> int:
+	return -active_layer_index - 1 if active_layer_index < 0 else 0
+
+
+# The active_layer_index value that selects Blender layer `group`.
+static func blender_active_index(group: int) -> int:
+	return -group - 1
+
+
+# Number of Blender layers (>= 1; legacy resources report 1).
+func blender_layer_count() -> int:
+	if edited_resource == null:
+		return 1
+	var names: Array = edited_resource.blender_layer_names
+	var n: int = names.size()
+	# A resource may carry triangles tagged with a higher group than the
+	# names array covers (defensive); honour the max referenced group too.
+	for g in blender_group:
+		if g >= n:
+			n = g + 1
+	return max(1, n)
+
+
+# Display name for a Blender layer group, with a sensible default.
+func blender_layer_name(group: int) -> String:
+	if edited_resource != null:
+		var names: Array = edited_resource.blender_layer_names
+		if group >= 0 and group < names.size() and String(names[group]) != "":
+			return String(names[group])
+	return "Blender" if group == 0 else "Blender %d" % (group + 1)
+
+
+# Display name for a Polygon layer at flat entry index `entry_idx`.
+func polygon_layer_name(entry_idx: int) -> String:
+	if edited_resource != null:
+		var pos: int = _polygon_position_of_entry(entry_idx)
+		var names: Array = edited_resource.polygon_layer_names
+		if pos >= 0 and pos < names.size() and String(names[pos]) != "":
+			return String(names[pos])
+		if pos >= 0:
+			return "Polygon #%d" % pos
+	return "Polygon #%d" % entry_idx
+
+
+# The position of a Polygon entry within the polygon-only ordering (0 = first
+# Polygon layer), counting authoritative (non-mirror) entries only. -1 if the
+# entry isn't a Polygon entry.
+func _polygon_position_of_entry(entry_idx: int) -> int:
+	if entry_idx < 0 or entry_idx >= layer_kind.size():
+		return -1
+	if layer_kind[entry_idx] != LAYER_KIND_POLYGON:
+		return -1
+	var pos: int = 0
+	for i in entry_idx:
+		if i < layer_kind.size() and layer_kind[i] == LAYER_KIND_POLYGON and not is_mirror_entry(i):
+			pos += 1
+	return pos
+
+
+# ---- Per-layer visibility (editor-only) ---------------------------------
+
+func is_layer_hidden(layer_index: int) -> bool:
+	return hidden_layers.has(layer_index)
+
+
+# True when the flat `polygons` entry `entry_idx` belongs to a hidden layer.
+func is_entry_hidden(entry_idx: int) -> bool:
+	if hidden_layers.is_empty():
+		return false
+	return hidden_layers.has(entry_to_layer_index(entry_idx))
+
+
+# Set (Dictionary keyed by vertex index) of vertices referenced by at least
+# one visible layer. A vertex shared by a visible and a hidden layer stays
+# visible. Empty hidden set → null sentinel meaning "all visible" (callers
+# skip the per-vertex filter for speed).
+func visible_vertex_set() -> Dictionary:
+	var out: Dictionary = {}
+	if hidden_layers.is_empty():
+		return out
+	var polys: Array = current_polygons()
+	for i in polys.size():
+		if is_entry_hidden(i):
+			continue
+		var entry: Variant = polys[i]
+		if entry is PackedInt32Array:
+			for vi in entry as PackedInt32Array:
+				out[vi] = true
+	return out
+
+
+# Flip a layer's editor visibility. `layer_index` is a canonical layer index
+# (< 0 Blender group / >= 0 Polygon entry). Switches the active layer away
+# from a layer being hidden so editing never targets an invisible layer.
+func toggle_layer_visible(layer_index: int) -> void:
+	if hidden_layers.has(layer_index):
+		hidden_layers.erase(layer_index)
+	else:
+		hidden_layers[layer_index] = true
+		if active_layer_index == layer_index:
+			_switch_active_to_first_visible(layer_index)
+	state_changed.emit(HINT_LAYER_VISIBILITY)
+
+
+# ---- Layer borders (outline rings; editor-only) -------------------------
+
+func set_show_layer_borders(enabled: bool) -> void:
+	if show_layer_borders == enabled:
+		return
+	show_layer_borders = enabled
+	state_changed.emit(HINT_LAYER_BORDERS)
+
+
+func is_layer_border_hidden(layer_index: int) -> bool:
+	return hidden_layer_borders.has(layer_index)
+
+
+# Flip a single layer's border (outline ring) visibility. Independent of the
+# whole-layer eye toggle and of the global show_layer_borders flag.
+func toggle_layer_border(layer_index: int) -> void:
+	if hidden_layer_borders.has(layer_index):
+		hidden_layer_borders.erase(layer_index)
+	else:
+		hidden_layer_borders[layer_index] = true
+	state_changed.emit(HINT_LAYER_BORDERS)
+
+
+# Flat [a0,b0,a1,b1,…] of the perimeter (boundary) edges of a Blender layer
+# group: every undirected edge of the group's triangles that is used by exactly
+# one triangle. Detached triangles (post-Extract) emit all three edges since
+# nothing cancels them. Used to stroke a Blender layer's "border".
+func blender_group_boundary_segments(group: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	if not has_target():
+		return out
+	var polys: Array = current_polygons()
+	var counts: Dictionary = {}      # "lo_hi" -> use count
+	var pair_of: Dictionary = {}     # "lo_hi" -> Vector2i(lo, hi)
+	for i in polys.size():
+		if i >= layer_kind.size() or layer_kind[i] != LAYER_KIND_BLENDER:
+			continue
+		if i < blender_group.size() and blender_group[i] != group:
+			continue
+		var tri: Variant = polys[i]
+		if not (tri is PackedInt32Array) or (tri as PackedInt32Array).size() != 3:
+			continue
+		var t: PackedInt32Array = tri
+		for e in 3:
+			var a: int = t[e]
+			var b: int = t[(e + 1) % 3]
+			var lo: int = mini(a, b)
+			var hi: int = maxi(a, b)
+			var key: String = "%d_%d" % [lo, hi]
+			counts[key] = int(counts.get(key, 0)) + 1
+			pair_of[key] = Vector2i(lo, hi)
+	for key in counts:
+		if int(counts[key]) == 1:
+			var p: Vector2i = pair_of[key]
+			out.push_back(p.x)
+			out.push_back(p.y)
+	return out
+
+
+# Pick a still-visible layer to make active after `hidden_index` was hidden.
+# Prefers Blender layer 0, then any other visible Blender / Polygon layer.
+func _switch_active_to_first_visible(hidden_index: int) -> void:
+	var candidates: Array[int] = []
+	for g in blender_layer_count():
+		candidates.append(blender_active_index(g))
+	for i in layer_kind.size():
+		if layer_kind[i] == LAYER_KIND_POLYGON and not is_mirror_entry(i):
+			candidates.append(i)
+	for c in candidates:
+		if c != hidden_index and not hidden_layers.has(c):
+			active_layer_index = c
+			_refresh_triangle_bag_from_active_layer()
+			_rebuild_cache()
+			state_changed.emit(HINT_ACTIVE_LAYER)
+			state_changed.emit(HINT_TRIANGLE_BAG)
+			return
 
 
 func set_mirror_enabled(enabled: bool) -> void:
@@ -517,18 +833,19 @@ func _stage_mirror_normalize_into(ur: EditorUndoRedoManager, axis_x: float,
 		return
 	var result: Dictionary = MirrorNormalize.build_mirrored_state(
 		cur_polygon, cur_colors, cur_uv, cur_polygons, cur_kind, axis_x,
-		current_default_color())
+		current_default_color(), blender_group.duplicate())
 	var new_polygon: PackedVector2Array = result.polygon
 	var new_colors: PackedColorArray = result.vertex_colors
 	var new_uv: PackedVector2Array = result.uv
 	var new_polygons: Array = result.polygons
 	var new_kind: PackedByteArray = result.layer_kind
+	var new_groups: PackedInt32Array = result.blender_group
 	stage_polygon_change(ur, new_polygon, cur_polygon, skip_undo)
 	if new_colors != cur_colors:
 		stage_vertex_colors_change(ur, new_colors, cur_colors, skip_undo)
 	if cur_uv.size() > 0 and new_uv != cur_uv:
 		stage_uv_change(ur, new_uv, cur_uv, skip_undo)
-	stage_polygons_change(ur, new_polygons, cur_polygons, new_kind, cur_kind, skip_undo)
+	stage_polygons_change(ur, new_polygons, cur_polygons, new_kind, cur_kind, skip_undo, new_groups)
 	# Also remap session-side state (selection, locked_verts, active layer)
 	# through the same do/undo pair so undo restores everything in lockstep.
 	var vertex_remap: PackedInt32Array = result.vertex_remap
@@ -550,6 +867,7 @@ func _stage_mirror_normalize_into(ur: EditorUndoRedoManager, axis_x: float,
 func _apply_mirror_normalize_session_state(new_kind: PackedByteArray,
 		new_active: int, new_locked: PackedInt32Array) -> void:
 	layer_kind = new_kind.duplicate()
+	blender_group = _derive_blender_group_from_resource()
 	active_layer_index = new_active
 	locked_verts = {}
 	for i in new_locked:
@@ -582,15 +900,17 @@ func _remap_locked_verts(vertex_remap: PackedInt32Array) -> PackedInt32Array:
 # (e.g. it lived entirely on the right half before mirror toggled on).
 func _remap_active_layer(entry_remap: PackedInt32Array, new_polygons: Array,
 		new_kind: PackedByteArray) -> int:
-	if active_layer_index == ACTIVE_LAYER_BLENDER:
-		return ACTIVE_LAYER_BLENDER
-	if active_layer_index < 0 or active_layer_index >= entry_remap.size():
+	# Blender layers survive normalize as the same group (mirror copies carry
+	# their source group), so the active Blender-layer index is unchanged.
+	if active_layer_index < 0:
+		return active_layer_index
+	if active_layer_index >= entry_remap.size():
 		return ACTIVE_LAYER_BLENDER
 	var ni: int = entry_remap[active_layer_index]
 	if ni < 0 or ni >= new_polygons.size():
 		return ACTIVE_LAYER_BLENDER
-	# If the remapped entry happens to be a Blender-tagged triangle, the
-	# editor's active-layer model collapses it to ACTIVE_LAYER_BLENDER.
+	# If the remapped entry happens to be a Blender-tagged triangle, collapse
+	# to that triangle's Blender layer.
 	if ni < new_kind.size() and new_kind[ni] == LAYER_KIND_BLENDER:
 		return ACTIVE_LAYER_BLENDER
 	return ni
@@ -644,12 +964,24 @@ func _normalize_mirror_now(action_name: String) -> void:
 func set_edit_mode(mode: int) -> void:
 	if edit_mode == mode:
 		return
-	if mode != MODE_VERTEX and mode != MODE_EDGE and mode != MODE_FACE:
+	if mode != MODE_VERTEX and mode != MODE_EDGE and mode != MODE_FACE and mode != MODE_LAYER:
 		return
+	var was_layer: bool = edit_mode == MODE_LAYER
 	edit_mode = mode
 	hovered_vertex = -1
 	hovered_edge = -1
 	hovered_face = -1
+	hovered_layer = NO_LAYER_HOVER
+	# Layer mode uses the vertex selection array for its union; clear stale
+	# cross-mode state at the boundary so the two don't bleed together.
+	if mode == MODE_LAYER:
+		selected_vertices = PackedInt32Array()
+		selected_layers = PackedInt32Array()
+		if has_target():
+			select_layer(active_layer_index, false)
+	elif was_layer:
+		selected_layers = PackedInt32Array()
+		selected_vertices = PackedInt32Array()
 	# Triangle-placement previews drop when leaving face mode; paint previews survive.
 	var is_triangle_preview := preview_mode == PREVIEW_TRI or preview_mode == PREVIEW_TRI_E or preview_mode == PREVIEW_CUT
 	if mode != MODE_FACE and is_triangle_preview:
@@ -662,10 +994,17 @@ func set_edit_mode(mode: int) -> void:
 func set_preview_mode(mode: int) -> void:
 	if preview_mode == mode:
 		return
+	# Stitch operates on existing Tri edges; on a Polygon layer the only
+	# visible edges are the outline, and stitching against them would be
+	# nonsense. Refuse the activation entirely instead of auto-switching.
+	if mode == PREVIEW_TRI_E and has_target() and not is_triangle_bag():
+		return
 	var is_triangle_preview := mode == PREVIEW_TRI or mode == PREVIEW_TRI_E or mode == PREVIEW_CUT
-	# Triangle placement / stitch / cut only apply to the Blender layer —
-	# auto-switch instead of cancelling so the toolbar button always works.
-	if is_triangle_preview and has_target() and not is_triangle_bag():
+	# Triangle placement creates a fresh triangle on the Blender layer —
+	# auto-switch so the toolbar button always works. Slice stays armed but
+	# simply produces no ghost / no commit while a Polygon layer is active
+	# (see canvas_view.gd `_update_preview`), so it must NOT auto-switch.
+	if mode == PREVIEW_TRI and has_target() and not is_triangle_bag():
 		set_active_layer(ACTIVE_LAYER_BLENDER)
 	# Auto-switch to face mode for triangle previews (paint previews work in any mode).
 	if is_triangle_preview and edit_mode != MODE_FACE:
@@ -700,16 +1039,17 @@ func set_active_layer(new_index: int) -> void:
 
 func _apply_active_layer_state(new_index: int) -> void:
 	# Called on both do and undo so the layer model and the dependent derived
-	# state (triangle_bag shim, cache, selections) stay in lockstep. The
-	# selection sets are reset rather than just filtered — indices that
-	# remained in range but referenced elements of the previous layer would
-	# otherwise read as "selected" against the new layer's element set.
+	# state (triangle_bag shim, cache) stay in lockstep.
 	active_layer_index = new_index
 	_refresh_triangle_bag_from_active_layer()
 	_rebuild_cache()
-	selected_vertices = PackedInt32Array()
-	selected_edges = PackedInt32Array()
-	selected_faces = PackedInt32Array()
+	# Selection is NOT cleared on a layer switch: the edge/face cache is global
+	# (built over every layer with provenance), so indices stay valid across
+	# layers. This enables cross-layer multi-selection — see canvas_view click
+	# flow and floating_panels mixed-kind tool gating.
+	if preview_mode == PREVIEW_TRI_E and not is_triangle_bag():
+		preview_mode = PREVIEW_NONE
+		state_changed.emit(HINT_PREVIEW)
 	state_changed.emit(HINT_ACTIVE_LAYER)
 	# Keep emitting the legacy hint so existing main_screen / canvas_view
 	# subscribers re-evaluate Triangle-Bag-gated UI without changes.
@@ -775,6 +1115,187 @@ func add_polygon_layer(center_override: Vector2 = Vector2.INF,
 		notify_polygon_mutated(action_name)
 
 
+# Append a fresh Blender layer (a new named group) seeded with a starter
+# equilateral triangle, and activate it. New triangles drawn via the Add /
+# Stitch / Slice tools then land in this group while it's active. One undo
+# step covers the polygon expansion, the polygons append, the group tag, the
+# name append, and the active-layer switch.
+func add_blender_layer(center_override: Vector2 = Vector2.INF,
+		radius_override: float = -1.0) -> void:
+	if not has_target():
+		return
+	var old_polygon: PackedVector2Array = current_polygon()
+	var old_polygons: Array = current_polygons().duplicate(true)
+	var old_kind: PackedByteArray = layer_kind.duplicate()
+	var old_active: int = active_layer_index
+
+	var new_group: int = blender_layer_count()
+	var old_names: Array[String] = []
+	for nm in edited_resource.blender_layer_names:
+		old_names.append(String(nm))
+	var new_names: Array[String] = old_names.duplicate()
+	while new_names.size() < new_group:
+		new_names.append(blender_layer_name(new_names.size()))
+	new_names.append("Blender %d" % (new_group + 1))
+
+	var center: Vector2 = center_override
+	if center_override.x == INF:
+		center = Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
+	var r: float = radius_override
+	if r < 0.0:
+		r = max(8.0, float(frame_size) * 0.16667)
+	var v0 := center + Vector2(0.0, -r)
+	var v1 := center + Vector2(r * 0.866, r * 0.5)
+	var v2 := center + Vector2(-r * 0.866, r * 0.5)
+
+	var new_polygon: PackedVector2Array = old_polygon.duplicate()
+	var base: int = new_polygon.size()
+	new_polygon.push_back(v0)
+	new_polygon.push_back(v1)
+	new_polygon.push_back(v2)
+
+	var entry := PackedInt32Array([base, base + 1, base + 2])
+	var new_polygons: Array = old_polygons.duplicate(true)
+	new_polygons.append(entry)
+	var new_kind: PackedByteArray = old_kind.duplicate()
+	new_kind.append(LAYER_KIND_BLENDER)
+	# Groups parallel to new_polygons: carry existing, tag the new triangle.
+	var new_groups := PackedInt32Array()
+	for i in old_polygons.size():
+		new_groups.append(group_of_entry(i))
+	new_groups.append(new_group)
+	var new_active: int = blender_active_index(new_group)
+
+	var ur := undo_redo
+	var action_name := "PolyPlus: Add Blender Layer"
+	ur.create_action(action_name)
+	ur.add_do_property(edited_resource, "blender_layer_names", new_names)
+	ur.add_undo_property(edited_resource, "blender_layer_names", old_names)
+	stage_polygon_change(ur, new_polygon, old_polygon)
+	stage_polygons_change(ur, new_polygons, old_polygons, new_kind, old_kind, false, new_groups)
+	ur.add_do_method(self, "_apply_layer_arrays_state", new_kind, new_active)
+	ur.add_undo_method(self, "_apply_layer_arrays_state", old_kind, old_active)
+	ur.commit_action()
+	if mirror_enabled:
+		notify_polygon_mutated(action_name)
+
+
+# Remove a whole Blender layer (group): drop its triangles, drop its name,
+# renumber higher groups down by one, and compact orphan vertices. Refuses to
+# remove the last Blender layer (a node must keep at least one). On success
+# switches the active layer to Blender layer 0.
+func remove_blender_layer(group: int) -> bool:
+	if not has_target():
+		return false
+	if blender_layer_count() <= 1:
+		return false
+	if group < 0 or group >= blender_layer_count():
+		return false
+
+	var pts_old: PackedVector2Array = current_polygon()
+	var colors_old: PackedColorArray = current_vertex_colors()
+	var uvs_old: PackedVector2Array = current_uv()
+	var polys_old: Array = current_polygons()
+	var old_kind: PackedByteArray = layer_kind.duplicate()
+	var old_active: int = active_layer_index
+
+	# Build new flat polys / kind / groups dropping the target group's tris.
+	var polys_new: Array = []
+	var new_kind := PackedByteArray()
+	var new_groups := PackedInt32Array()
+	for i in polys_old.size():
+		var is_blender: bool = i < old_kind.size() and old_kind[i] == LAYER_KIND_BLENDER
+		var g: int = group_of_entry(i)
+		if is_blender and g == group:
+			continue  # drop
+		polys_new.append(polys_old[i])
+		new_kind.append(LAYER_KIND_BLENDER if is_blender else LAYER_KIND_POLYGON)
+		# Renumber groups above the removed one down by one.
+		new_groups.append((g - 1 if g > group else g) if is_blender else -1)
+
+	# Names: drop the removed group's name, keep the rest.
+	var old_names: Array[String] = []
+	for nm in edited_resource.blender_layer_names:
+		old_names.append(String(nm))
+	var new_names: Array[String] = []
+	for i in max(old_names.size(), blender_layer_count()):
+		if i == group:
+			continue
+		new_names.append(old_names[i] if i < old_names.size() else blender_layer_name(i))
+
+	var compact_result := GeometryOps._compact_using_polys(pts_old, colors_old, uvs_old, polys_new)
+	var pts_new: PackedVector2Array = compact_result.pts
+	var colors_new: PackedColorArray = compact_result.colors
+	var uvs_new: PackedVector2Array = compact_result.uvs
+	polys_new = compact_result.polys
+
+	var ur := undo_redo
+	var action_name := "PolyPlus: Remove Blender Layer"
+	ur.create_action(action_name)
+	ur.add_do_property(edited_resource, "blender_layer_names", new_names)
+	ur.add_undo_property(edited_resource, "blender_layer_names", old_names)
+	stage_polygon_change(ur, pts_new, pts_old)
+	stage_vertex_colors_change(ur, colors_new, colors_old)
+	if uvs_old.size() > 0:
+		stage_uv_change(ur, uvs_new, uvs_old)
+	stage_polygons_change(ur, polys_new, polys_old, new_kind, old_kind, false, new_groups)
+	ur.add_do_method(self, "_apply_layer_arrays_state", new_kind, ACTIVE_LAYER_BLENDER)
+	ur.add_undo_method(self, "_apply_layer_arrays_state", old_kind, old_active)
+	GeometryOps._stage_pair_remap(self, ur, compact_result.remap)
+	ur.commit_action()
+	clear_selection()
+	notify_polygon_mutated(action_name)
+	return true
+
+
+# Rename a layer. `layer_index` is a canonical layer index: < 0 → Blender
+# group (via -idx-1), >= 0 → Polygon flat entry. Persists the name on the
+# resource in one undo step.
+func rename_layer(layer_index: int, new_name: String) -> void:
+	if not has_target():
+		return
+	new_name = new_name.strip_edges()
+	if new_name == "":
+		return
+	var ur := undo_redo
+	if layer_index < 0:
+		var group: int = -layer_index - 1
+		var old_names: Array[String] = []
+		for nm in edited_resource.blender_layer_names:
+			old_names.append(String(nm))
+		var new_names: Array[String] = old_names.duplicate()
+		while new_names.size() <= group:
+			new_names.append(blender_layer_name(new_names.size()))
+		if new_names[group] == new_name:
+			return
+		new_names[group] = new_name
+		ur.create_action("PolyPlus: Rename Layer")
+		ur.add_do_property(edited_resource, "blender_layer_names", new_names)
+		ur.add_undo_property(edited_resource, "blender_layer_names", old_names)
+		ur.add_do_method(edited_resource, "emit_changed")
+		ur.add_undo_method(edited_resource, "emit_changed")
+		ur.commit_action()
+	else:
+		var pos: int = _polygon_position_of_entry(layer_index)
+		if pos < 0:
+			return
+		var old_pnames: Array[String] = []
+		for nm in edited_resource.polygon_layer_names:
+			old_pnames.append(String(nm))
+		var new_pnames: Array[String] = old_pnames.duplicate()
+		while new_pnames.size() <= pos:
+			new_pnames.append("Polygon #%d" % new_pnames.size())
+		if new_pnames[pos] == new_name:
+			return
+		new_pnames[pos] = new_name
+		ur.create_action("PolyPlus: Rename Layer")
+		ur.add_do_property(edited_resource, "polygon_layer_names", new_pnames)
+		ur.add_undo_property(edited_resource, "polygon_layer_names", old_pnames)
+		ur.add_do_method(edited_resource, "emit_changed")
+		ur.add_undo_method(edited_resource, "emit_changed")
+		ur.commit_action()
+
+
 # Reorder a Polygon layer entry in the flat polygons array. Drops `from_flat_idx`
 # above `to_flat_idx` (target shifts down to accommodate). Both indices must
 # point to LAYER_KIND_POLYGON entries; Blender entries always render first and
@@ -818,6 +1339,22 @@ func reorder_polygon_layer(from_flat_idx: int, to_flat_idx: int) -> void:
 	var ur := undo_redo
 	var action_name := "PolyPlus: Reorder Polygon Layer"
 	ur.create_action(action_name)
+	# Move the layer name alongside the entry so names track their layers.
+	var from_pos: int = _polygon_position_of_entry(from_flat_idx)
+	var to_pos: int = _polygon_position_of_entry(to_flat_idx)
+	if from_pos >= 0 and to_pos >= 0:
+		var old_pnames: Array[String] = []
+		for nm in edited_resource.polygon_layer_names:
+			old_pnames.append(String(nm))
+		if from_pos < old_pnames.size():
+			var new_pnames: Array[String] = old_pnames.duplicate()
+			var moved: String = new_pnames[from_pos]
+			new_pnames.remove_at(from_pos)
+			var name_at: int = (to_pos - 1) if from_pos < to_pos else to_pos
+			name_at = clampi(name_at, 0, new_pnames.size())
+			new_pnames.insert(name_at, moved)
+			ur.add_do_property(edited_resource, "polygon_layer_names", new_pnames)
+			ur.add_undo_property(edited_resource, "polygon_layer_names", old_pnames)
 	stage_polygons_change(ur, new_polygons, old_polygons, new_kind, old_kind)
 	ur.add_do_method(self, "_apply_layer_arrays_state", new_kind, new_active)
 	ur.add_undo_method(self, "_apply_layer_arrays_state", old_kind, old_active)
@@ -871,8 +1408,16 @@ func is_mirror_entry(entry_idx: int) -> bool:
 # Called from do/undo of add_polygon_layer (and future layer mutators) so the
 # session keeps its layer_kind cache and active-layer pointer in lockstep
 # with what's persisted on the node.
-func _apply_layer_arrays_state(new_kind: PackedByteArray, new_active: int) -> void:
-	layer_kind = new_kind.duplicate()
+func _apply_layer_arrays_state(_new_kind: PackedByteArray, new_active: int) -> void:
+	# `stage_polygons_change` and the blender_layer / polygon_layers property
+	# writes run earlier in the same do/undo step (Godot executes an action's
+	# ops in the order they were added, and this method is always added last),
+	# so the resource is authoritative here. Re-derive both the kind shadow and
+	# the group cache from it — this stays correct no matter what flat order a
+	# caller built its `new_kind` in (e.g. a triangle appended at the tail of a
+	# polys array that already had Polygon entries renders Blender-first).
+	layer_kind = _derive_layer_kind_from_resource()
+	blender_group = _derive_blender_group_from_resource()
 	active_layer_index = new_active
 	_refresh_triangle_bag_from_active_layer()
 	_rebuild_cache()
@@ -893,6 +1438,14 @@ func layer_for_face(face_idx: int) -> int:
 	if face_idx < 0 or face_idx >= _cache.face_entry.size():
 		return -1
 	return _cache.face_entry[face_idx]
+
+
+# True when face `face_idx` belongs to a Blender-layer entry. The face cache
+# spans every layer (Blender triangles + triangulated Polygon outlines), so
+# callers that are Blender-only — e.g. the Slice tool — must filter with this.
+func face_is_blender(face_idx: int) -> bool:
+	var entry: int = layer_for_face(face_idx)
+	return entry >= 0 and entry < layer_kind.size() and layer_kind[entry] == LAYER_KIND_BLENDER
 
 
 # Which `polygons` entry owns this edge index. Returns the first owning
@@ -935,26 +1488,72 @@ func entry_to_layer_index(entry_idx: int) -> int:
 	if entry_idx < 0 or entry_idx >= layer_kind.size():
 		return ACTIVE_LAYER_BLENDER
 	if layer_kind[entry_idx] == LAYER_KIND_BLENDER:
-		return ACTIVE_LAYER_BLENDER
+		var g: int = blender_group[entry_idx] if entry_idx < blender_group.size() else 0
+		return blender_active_index(g)
 	return entry_idx
 
 
-# Returns the vertex indices that belong to the active layer:
-#   active == TRI → union of every vertex referenced by any Tri-tagged entry.
-#   active >=  0  → vertices referenced by that specific Poly entry.
-# Used by drag-move / paint / nudge to gate edits to the active layer only,
-# so the user can't accidentally mutate a non-active layer's geometry.
+# Which layer kinds the current-mode selection touches, as a Vector2i
+# (has_blender, has_polygon) of 0/1. The toolbar uses this to disable layer-
+# exclusive ops when the selection mixes Blender + Polygon kinds (cross-layer
+# multi-selection). Owning entry is resolved per element type, then mapped
+# through layer_kind.
+func selection_layer_kinds() -> Vector2i:
+	var has_b := false
+	var has_p := false
+	if not has_target():
+		return Vector2i(0, 0)
+	var entries: Array[int] = []
+	match edit_mode:
+		MODE_EDGE:
+			for e in selected_edges:
+				entries.append(layer_for_edge(e))
+		MODE_FACE:
+			for f in selected_faces:
+				entries.append(layer_for_face(f))
+		_:
+			for v in selected_vertices:
+				for o in layers_for_vertex(v):
+					entries.append(o)
+	for entry in entries:
+		if entry < 0 or entry >= layer_kind.size():
+			continue
+		if layer_kind[entry] == LAYER_KIND_BLENDER:
+			has_b = true
+		else:
+			has_p = true
+		if has_b and has_p:
+			break
+	return Vector2i(1 if has_b else 0, 1 if has_p else 0)
+
+
+# Vertex indices belonging to the active layer (drag/paint/nudge gate it
+# through here so edits stay on the active layer).
 func current_layer_verts() -> PackedInt32Array:
+	return layer_verts(active_layer_index)
+
+
+# Vertex indices belonging to any canonical layer index:
+#   < 0  → a Blender layer (group -idx-1): union of that group's triangles.
+#   >= 0 → a Polygon entry: that outline's vertices.
+# Mirror copies (is_mirror_entry) are excluded so a layer selection in Mirror
+# Mode doesn't grab read-only right-half verts.
+func layer_verts(layer_index: int) -> PackedInt32Array:
 	var out := PackedInt32Array()
 	if not has_target():
 		return out
 	var polys: Array = current_polygons()
 	var seen: Dictionary = {}
-	if active_layer_index == ACTIVE_LAYER_BLENDER:
+	if layer_index < 0:
+		var group: int = -layer_index - 1
 		for entry_idx in polys.size():
 			if entry_idx >= layer_kind.size():
 				continue
 			if layer_kind[entry_idx] != LAYER_KIND_BLENDER:
+				continue
+			if entry_idx < blender_group.size() and blender_group[entry_idx] != group:
+				continue
+			if is_mirror_entry(entry_idx):
 				continue
 			var entry: Variant = polys[entry_idx]
 			if not (entry is PackedInt32Array):
@@ -963,8 +1562,8 @@ func current_layer_verts() -> PackedInt32Array:
 				if not seen.has(vi):
 					seen[vi] = true
 					out.push_back(vi)
-	elif active_layer_index >= 0 and active_layer_index < polys.size():
-		var entry2: Variant = polys[active_layer_index]
+	elif layer_index < polys.size():
+		var entry2: Variant = polys[layer_index]
 		if entry2 is PackedInt32Array:
 			for vi in entry2 as PackedInt32Array:
 				if not seen.has(vi):
@@ -974,17 +1573,68 @@ func current_layer_verts() -> PackedInt32Array:
 	return out
 
 
+# ---- Layer-mode selection ----------------------------------------------
+
+# Select a whole layer in Layer mode. `additive` (Shift) toggles the layer in
+# the multi-layer selection; a plain click replaces it. Always makes the
+# clicked layer active. `selected_vertices` is rebuilt as the union of every
+# selected layer's verts so the existing drag-move pipeline moves them.
+func select_layer(layer_index: int, additive: bool) -> void:
+	if not has_target():
+		return
+	if additive:
+		var pos: int = selected_layers.find(layer_index)
+		if pos >= 0:
+			selected_layers.remove_at(pos)
+		else:
+			selected_layers.push_back(layer_index)
+	else:
+		selected_layers = PackedInt32Array([layer_index])
+	active_layer_index = layer_index
+	_refresh_triangle_bag_from_active_layer()
+	_rebuild_selected_vertices_from_layers()
+	state_changed.emit(HINT_ACTIVE_LAYER)
+	state_changed.emit(HINT_TRIANGLE_BAG)
+	state_changed.emit(HINT_SELECTION)
+
+
+func _rebuild_selected_vertices_from_layers() -> void:
+	var union := PackedInt32Array()
+	var seen: Dictionary = {}
+	for li in selected_layers:
+		for v in layer_verts(li):
+			if not seen.has(v):
+				seen[v] = true
+				union.push_back(v)
+	union.sort()
+	selected_vertices = union
+
+
+func is_layer_selected(layer_index: int) -> bool:
+	return selected_layers.has(layer_index)
+
+
+func set_hovered_layer(layer_index: int) -> void:
+	if hovered_layer == layer_index:
+		return
+	hovered_layer = layer_index
+	state_changed.emit(HINT_SELECTION)
+
+
 # Convenience predicate. Stage 4 gates drag / paint / nudge through this so
 # operations silently skip vertices that belong to other layers.
 func is_vertex_in_active_layer(v: int) -> bool:
 	if not has_target():
 		return false
 	var polys: Array = current_polygons()
-	if active_layer_index == ACTIVE_LAYER_BLENDER:
+	if active_is_blender():
+		var group: int = active_blender_group()
 		for entry_idx in polys.size():
 			if entry_idx >= layer_kind.size():
 				continue
 			if layer_kind[entry_idx] != LAYER_KIND_BLENDER:
+				continue
+			if entry_idx < blender_group.size() and blender_group[entry_idx] != group:
 				continue
 			var entry: Variant = polys[entry_idx]
 			if entry is PackedInt32Array and (entry as PackedInt32Array).has(v):
@@ -1112,6 +1762,52 @@ func _apply_locked_state(arr: PackedInt32Array) -> void:
 	for i in arr:
 		locked_verts[i] = true
 	state_changed.emit(HINT_LOCKED)
+
+
+# ---- Vertex pairing -----------------------------------------------------
+# Thin wrappers around VertexPairing, mirroring the locking pattern above.
+
+func are_paired(a: int, b: int) -> bool:
+	return VertexPairing.are_paired(self, a, b)
+
+
+func is_set_internally_paired(indices: PackedInt32Array) -> bool:
+	return VertexPairing.is_set_internally_paired(self, indices)
+
+
+func paired_component(seed: PackedInt32Array) -> PackedInt32Array:
+	return VertexPairing.component_of(self, seed)
+
+
+func toggle_pair(indices: PackedInt32Array) -> void:
+	VertexPairing.toggle_pair(self, indices)
+
+
+# Rebuild `pair_adjacency` from a flat [a, b, a, b, ...] array. Silent —
+# does NOT emit state_changed; used by `_sync_paired_from_resource` during
+# `set_resource` (HINT_NODE follows and refreshes the UI anyway).
+func _rebuild_pair_adjacency(arr: PackedInt32Array) -> void:
+	pair_adjacency = {}
+	var i := 0
+	while i + 1 < arr.size():
+		var a: int = arr[i]
+		var b: int = arr[i + 1]
+		i += 2
+		var pa: PackedInt32Array = pair_adjacency.get(a, PackedInt32Array())
+		if not pa.has(b):
+			pa.push_back(b)
+			pair_adjacency[a] = pa
+		var pb: PackedInt32Array = pair_adjacency.get(b, PackedInt32Array())
+		if not pb.has(a):
+			pb.push_back(a)
+			pair_adjacency[b] = pb
+
+
+# UndoRedo callback target: rebuild adjacency and notify consumers. Bound
+# from `VertexPairing.toggle_pair` and from vertex-removal remap paths.
+func _apply_paired_state(arr: PackedInt32Array) -> void:
+	_rebuild_pair_adjacency(arr)
+	state_changed.emit(HINT_PAIRED)
 
 
 # ---- Linked / Connected selection ---------------------------------------
@@ -1349,6 +2045,8 @@ func _sync_layer_kind_to_polygons() -> void:
 	var new_kind: PackedByteArray = _derive_layer_kind_from_resource()
 	if new_kind != layer_kind:
 		layer_kind = new_kind
+	# Keep the Blender-group cache aligned to the same source of truth.
+	blender_group = _derive_blender_group_from_resource()
 
 
 # ---- Cache --------------------------------------------------------------
@@ -1357,7 +2055,10 @@ func _rebuild_cache() -> void:
 	if not has_target():
 		_cache.rebuild(PackedVector2Array(), [], PackedByteArray())
 		return
-	_cache.rebuild(current_polygon(), current_polygons(), layer_kind)
+	# Pass the mirror axis (NAN when Mirror Mode is off) so the cache can mirror
+	# the left half's triangulation onto the right instead of re-triangulating.
+	var axis: float = mirror_axis_x if mirror_enabled else NAN
+	_cache.rebuild(current_polygon(), current_polygons(), layer_kind, axis)
 
 
 static func _filter_selection(sel: PackedInt32Array, count: int) -> PackedInt32Array:
@@ -1449,6 +2150,14 @@ func has_selection() -> bool:
 
 func clear_selection() -> void:
 	var sel := current_selection()
+	if edit_mode == MODE_LAYER:
+		# Layer mode: the selection unit is the layer set; clear it too.
+		if sel.is_empty() and selected_layers.is_empty():
+			return
+		sel.clear()
+		selected_layers = PackedInt32Array()
+		state_changed.emit(HINT_SELECTION)
+		return
 	if sel.is_empty():
 		return
 	sel.clear()
@@ -1558,7 +2267,7 @@ func implied_vertex_set() -> PackedInt32Array:
 	var out := PackedInt32Array()
 	var seen: Dictionary = {}
 	match edit_mode:
-		MODE_VERTEX:
+		MODE_VERTEX, MODE_LAYER:
 			for v in selected_vertices:
 				var i: int = v
 				if i >= 0 and i < n and not seen.has(i):
@@ -1584,4 +2293,12 @@ func implied_vertex_set() -> PackedInt32Array:
 					if v >= 0 and v < n and not seen.has(v):
 						seen[v] = true
 						out.push_back(v)
+	# Expand by pair-component closure so drag/nudge move whole pair chains
+	# together. No-op when no pairs exist (early return inside component_of).
+	if not pair_adjacency.is_empty():
+		var expanded := VertexPairing.component_of(self, out)
+		for v in expanded:
+			if v >= 0 and v < n and not seen.has(v):
+				seen[v] = true
+				out.push_back(v)
 	return out

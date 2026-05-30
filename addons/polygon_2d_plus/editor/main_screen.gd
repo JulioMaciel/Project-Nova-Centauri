@@ -12,6 +12,7 @@ const FloatingPanels := preload("res://addons/polygon_2d_plus/editor/floating_pa
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
 const MODE_FACE := 2
+const MODE_LAYER := 3
 
 # Auto-switch targets used by `_ensure_context` so toolbar buttons stay
 # always-enabled and just bring the session into the right context on click.
@@ -47,6 +48,7 @@ var _floating_panels: RefCounted = null
 var _node_label: Label = null
 var _active_layer_label: Label = null
 var _inner_edges_button: Button = null
+var _layer_borders_button: Button = null
 var _preview_buttons: Dictionary = {}
 var _ribbon_picker: ColorPickerButton = null
 var _mirror_mode_button: Button = null
@@ -93,8 +95,6 @@ func _ready() -> void:
 	_canvas = CanvasView.new()
 	_canvas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_canvas.host_action_requested.connect(_on_canvas_host_action_requested)
-	_canvas.cursor_world_changed.connect(_on_canvas_cursor_world_changed)
-	_canvas.zoom_changed.connect(_on_canvas_zoom_changed)
 	_canvas_stack.add_child(_canvas)
 
 	_build_floating_panels()
@@ -118,6 +118,7 @@ func _build_toolbar() -> void:
 	_node_label = _toolbar_builder.node_label
 	_active_layer_label = _toolbar_builder.active_layer_label
 	_inner_edges_button = _toolbar_builder.inner_edges_button
+	_layer_borders_button = _toolbar_builder.layer_borders_button
 	_mirror_mode_button = _toolbar_builder.mirror_mode_button
 	_test_seamless_button = _toolbar_builder.test_seamless_button
 	_snap_menu = _toolbar_builder.snap_menu
@@ -180,6 +181,7 @@ func _wire_session() -> void:
 	_on_frame_size_changed(_session.frame_size)
 	_on_mode_changed(_session.edit_mode)
 	_on_inner_edges_changed(_session.show_inner_edges)
+	_on_layer_borders_changed(_session.show_layer_borders)
 	_on_preview_changed(_session.preview_mode)
 	_on_session_paint_color_changed(_session.paint_color)
 	_on_session_mirror_changed(_session.mirror_enabled, _session.mirror_axis_x)
@@ -207,6 +209,9 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_on_mode_changed(_session.edit_mode)
 		&"inner_edges":
 			_on_inner_edges_changed(_session.show_inner_edges)
+		&"layer_borders":
+			_on_layer_borders_changed(_session.show_layer_borders)
+			_refresh_floating_panels()
 		&"preview":
 			_on_preview_changed(_session.preview_mode)
 		&"paint_color":
@@ -215,6 +220,8 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_on_session_mirror_changed(_session.mirror_enabled, _session.mirror_axis_x)
 		&"active_layer", &"triangle_bag":
 			_on_session_active_layer_changed()
+		&"layer_visibility":
+			_refresh_floating_panels()
 		&"vertex_magnet":
 			_on_session_vertex_magnet_changed(_session.vertex_magnet_enabled)
 		&"absolute_snap":
@@ -227,7 +234,7 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_on_session_test_seamless_changed(_session.test_seamless_enabled)
 		&"debug_recording":
 			_on_session_debug_recording_changed(_session.is_debug_recording())
-		&"selection", &"locked":
+		&"selection", &"locked", &"paired":
 			_refresh_floating_panels()
 			_refresh_status_strip()
 		&"polygon_mutated":
@@ -255,6 +262,8 @@ func _on_target_changed() -> void:
 		_test_seamless_button.visible = has_target
 	if _inner_edges_button != null:
 		_inner_edges_button.visible = has_target and _session.supports_inner_edges()
+	if _layer_borders_button != null:
+		_layer_borders_button.visible = has_target
 	if _debug_button != null:
 		_debug_button.visible = has_target
 	_on_session_active_layer_changed()
@@ -281,10 +290,10 @@ func _refresh_active_layer_label() -> void:
 	if not _session.has_target():
 		_active_layer_label.text = ""
 		return
-	if _session.active_layer_index == EditSession.ACTIVE_LAYER_BLENDER:
-		_active_layer_label.text = "Blender"
+	if _session.active_layer_index < 0:
+		_active_layer_label.text = _session.blender_layer_name(_session.active_blender_group())
 	else:
-		_active_layer_label.text = "Polygon #%d" % _session.active_layer_index
+		_active_layer_label.text = _session.polygon_layer_name(_session.active_layer_index)
 
 
 func _on_snap_changed(step: int) -> void:
@@ -306,6 +315,22 @@ func _on_mode_changed(_mode: int) -> void:
 func _on_inner_edges_changed(enabled: bool) -> void:
 	if _inner_edges_button != null and _inner_edges_button.button_pressed != enabled:
 		_inner_edges_button.set_pressed_no_signal(enabled)
+
+
+func _on_layer_borders_changed(enabled: bool) -> void:
+	if _layer_borders_button != null and _layer_borders_button.button_pressed != enabled:
+		_layer_borders_button.set_pressed_no_signal(enabled)
+
+
+func _on_layer_borders_toggled(pressed: bool) -> void:
+	if _session != null:
+		_session.set_show_layer_borders(pressed)
+
+
+func _on_layer_border_toggled(layer_index: int) -> void:
+	if _session == null or not _session.has_target():
+		return
+	_session.toggle_layer_border(layer_index)
 
 
 func _on_preview_changed(_mode: int) -> void:
@@ -371,10 +396,13 @@ func _on_lock_toggle_pressed() -> void:
 	_session.toggle_locks(indices)
 
 
-func _on_compact_pressed() -> void:
-	if not _ensure_context(REQ_MODE_ANY, REQ_LAYER_BLENDER):
+func _on_pair_vertices_pressed() -> void:
+	if not _ensure_context(MODE_VERTEX, REQ_LAYER_ANY):
 		return
-	GeometryOps.compact(_session)
+	var sel: PackedInt32Array = _session.selected_vertices
+	if sel.size() < 2:
+		return
+	_session.toggle_pair(sel)
 
 
 func _on_fill_v_pressed() -> void:
@@ -520,10 +548,6 @@ func _on_settings_pressed() -> void:
 	_shortcuts_window.popup_centered()
 
 
-func _on_help_pressed() -> void:
-	_on_settings_pressed()
-
-
 func _on_mirror_mode_toggled(pressed: bool) -> void:
 	if _session == null or not _session.has_target():
 		return
@@ -548,10 +572,12 @@ func _ensure_context(required_mode: int, required_layer: int) -> bool:
 	if _session == null or not _session.has_target():
 		return false
 	if required_layer == REQ_LAYER_BLENDER:
-		if _session.active_layer_index != EditSession.ACTIVE_LAYER_BLENDER:
+		# Any Blender layer (active < 0) satisfies a Blender-layer op — operate
+		# on the current one; only jump to Blender layer 0 from a Polygon layer.
+		if _session.active_layer_index >= 0:
 			_session.set_active_layer(EditSession.ACTIVE_LAYER_BLENDER)
 	elif required_layer == REQ_LAYER_POLYGON:
-		if _session.active_layer_index == EditSession.ACTIVE_LAYER_BLENDER:
+		if _session.active_layer_index < 0:
 			var target := _find_first_polygon_layer()
 			if target < 0:
 				# No Polygon layer exists yet — add_polygon_layer activates the new one.
@@ -600,10 +626,31 @@ func _on_new_polygon_pressed() -> void:
 	_session.add_polygon_layer()
 
 
+func _on_new_blender_layer_pressed() -> void:
+	if _session == null or not _session.has_target():
+		return
+	_session.add_blender_layer()
+
+
+func _on_layer_visibility_toggled(layer_index: int) -> void:
+	if _session == null or not _session.has_target():
+		return
+	_session.toggle_layer_visible(layer_index)
+
+
+func _on_layer_rename_submitted(layer_index: int, new_name: String) -> void:
+	if _session == null or not _session.has_target():
+		return
+	_session.rename_layer(layer_index, new_name)
+
+
 func _on_layer_delete_pressed(layer_index: int) -> void:
 	if _session == null or not _session.has_target():
 		return
-	GeometryOps.remove_polygon_layer(_session, layer_index)
+	if layer_index < 0:
+		_session.remove_blender_layer(-layer_index - 1)
+	else:
+		GeometryOps.remove_polygon_layer(_session, layer_index)
 
 
 func _on_layer_reorder_requested(from_flat_idx: int, to_flat_idx: int) -> void:
@@ -651,16 +698,6 @@ func _on_swatch_pressed(id: int) -> void:
 	var colors: Array = _session.recent_colors
 	if id >= 0 and id < colors.size():
 		_session.set_paint_color(colors[id])
-
-
-func _on_canvas_cursor_world_changed(world: Vector2) -> void:
-	if _floating_panels != null:
-		_floating_panels.set_cursor_world(world)
-
-
-func _on_canvas_zoom_changed(zoom: float) -> void:
-	if _floating_panels != null:
-		_floating_panels.set_zoom(zoom)
 
 
 func _refresh_status_strip() -> void:

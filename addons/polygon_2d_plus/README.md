@@ -53,10 +53,15 @@ addons/polygon_2d_plus/
 **Data lives in `PolyPlusArt` resources, not on nodes.** A `PolyPlusArt`
 holds: `polygon` (vertex bag), `vertex_colors`, `uv`, plus the layer
 model split into two `Array[PackedInt32Array]` fields — `blender_layer`
-(each entry a 3-vertex triangle in the singleton **Blender layer**) and
-`polygon_layers` (each entry an N-vertex closed outline; one entry per
-**Polygon layer**). Per-art settings (`frame_size`, `mirror_enabled`,
-`mirror_axis_x`, `locked_verts`) live on the same resource.
+(each entry a 3-vertex triangle) and `polygon_layers` (each entry an
+N-vertex closed outline; one entry per **Polygon layer**). The Blender
+triangles are partitioned into **N independent named Blender layers** by
+`blender_layer_groups` (parallel to `blender_layer`; the group index of
+each triangle) with one name per group in `blender_layer_names`;
+`polygon_layer_names` names the Polygon layers. Per-art settings
+(`frame_size`, `mirror_enabled`, `mirror_axis_x`, `locked_verts`) live on
+the same resource. (Per-layer show/hide is editor-only session state — see
+`EditSession.hidden_layers` — and is intentionally **not** serialized.)
 
 A `PolyPlusInstance` (extends `Polygon2D`) is the runtime renderer:
 on `_ready` and on `Resource.changed`, it pushes `art.polygon` +
@@ -128,17 +133,20 @@ shortcuts, default values, and exact numbers.
   `state_changed(hint)` signal with a `HINT_*` discriminator so
   subscribers (the canvas, the toolbar, the status bar) can switch on
   the hint and pull updated data directly from the session.
-- **Blender / Polygon layers per node**. A single `Polygon2D` holds one
-  singleton **Blender layer** (the union of every `polygons` entry tagged
-  `LAYER_KIND_BLENDER`, each a 3-vertex triangle) plus any number of
-  **Polygon layers** (each one `polygons` entry tagged `LAYER_KIND_POLYGON`,
-  an N-vertex closed outline). Per-entry tags live in the
-  `polygon2d_pp_layer_kind` meta. The active layer is stored in
-  `polygon2d_pp_active_layer` (`-1` = Tri, `>= 0` = a Poly entry index)
-  and drives both the row-2 toolbar contents and the gating of all
-  editing ops. Tri is the default for new nodes; Polygon layers are
-  created via the **New Polygon** toolbar button (which appends a starter
-  equilateral triangle at frame centre as a `LAYER_KIND_POLYGON` entry).
+- **Blender / Polygon layers per node**. A `Polygon2D` holds **N named
+  Blender layers** (each a group of `polygons` entries tagged
+  `LAYER_KIND_BLENDER`, partitioned by `EditSession.blender_group`) plus
+  any number of **Polygon layers** (each one `polygons` entry tagged
+  `LAYER_KIND_POLYGON`, an N-vertex closed outline). The active layer is
+  `EditSession.active_layer_index`, encoded so `< 0` is a Blender layer
+  (`-(group + 1)`, hence `-1` = Blender layer 0 — the legacy singleton
+  value) and `>= 0` is a Polygon entry index. `entry_to_layer_index`
+  maps any flat entry to that canonical layer index, so the canvas dims
+  and the LAYERS panel group rows by it. New Blender / Polygon layers are
+  created from the `+` menu in the right-side LAYERS panel (each seeded
+  with a starter equilateral triangle); the **Add Triangle** tool drops
+  triangles into the active Blender layer. Layers are renamed by
+  double-clicking their panel row and shown/hidden with the per-row eye.
 - **Three Blender-style edit modes** (vertex / edge / face), available
   regardless of layer kind. In Polygon layers the face list comes from
   `Geometry2D.triangulate_polygon` of that layer's outline; in the Tri
@@ -192,7 +200,15 @@ shortcuts, default values, and exact numbers.
   `PREVIEW_PAINT` / `PREVIEW_PAINT_AVG` (work in any mode). LMB
   commits, the cancel action exits. Wheel adjusts triangle size or cut
   `t`. Triangle-placement previews refuse to commit on the read-only
-  half when mirror mode is on.
+  half when mirror mode is on. `PREVIEW_TRI` creates a fresh triangle, so
+  activating it auto-switches the active layer to Blender; `PREVIEW_TRI_E`
+  (Stitch) refuses activation unless a Blender layer is already active, only
+  targets *exterior* edges of the shape (those owned by a single Blender
+  triangle, not interior shared edges), pins the new vertex to the outside of
+  that edge, and shows no preview at all while the cursor is inside a Blender
+  triangle — so it always grows the silhouette outward, never inward;
+  `PREVIEW_CUT` (Slice) stays armed on a Polygon layer but produces no
+  ghost and commits nothing until a Blender layer is active.
 - **Poly-mode edge-insert + RMB delete**: a Poly-only toolbar toggle
   enables a Godot-Polygon2D-style "ghost vertex on edge hover" — while
   on, hovering an edge of the active Polygon layer's outline draws a small

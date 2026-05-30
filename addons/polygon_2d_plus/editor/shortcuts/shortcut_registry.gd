@@ -88,6 +88,34 @@ func reset_all() -> void:
 	bindings_changed.emit()
 
 
+# Clear a binding (KEY_NONE = unbound). describe() renders this as "(unset)".
+func unbind(action_id: String) -> void:
+	set_binding(action_id, KEY_NONE, [])
+
+
+# Returns the OTHER action_id already bound to the given combo, or "" if none.
+# Uses the same exact-match rule as match_event() so "same combo" means the
+# same thing to dispatch and to the rebind UI.
+func find_conflict(action_id: String, key: int, mods: Array) -> String:
+	if key == KEY_NONE:
+		return ""
+	var want_ctrl: bool = mods.has("ctrl")
+	var want_alt: bool = mods.has("alt")
+	var want_shift: bool = mods.has("shift")
+	for other_id in bindings.keys():
+		if other_id == action_id:
+			continue
+		var b: Dictionary = bindings[other_id]
+		if int(b.key) != key or int(b.key) == KEY_NONE:
+			continue
+		var other_mods: Array = b.mods
+		if other_mods.has("ctrl") == want_ctrl \
+				and other_mods.has("alt") == want_alt \
+				and other_mods.has("shift") == want_shift:
+			return other_id
+	return ""
+
+
 # Returns the action_id matching the InputEventKey, or "" if no match.
 func match_event(event: InputEventKey) -> String:
 	var key: int = event.keycode
