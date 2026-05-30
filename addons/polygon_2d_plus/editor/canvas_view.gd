@@ -48,6 +48,9 @@ const FRAME_WIDTH := 1.5
 const MIRROR_AXIS_COLOR := Color(1.0, 0.4, 0.7, 0.55)
 const MIRROR_AXIS_WIDTH := 1.0
 const MMB_PAN_THRESHOLD := 3.0
+# Reference-image adjust-mode wheel scale step + selection outline.
+const REFERENCE_SCALE_STEP := 1.1
+const REFERENCE_ADJUST_OUTLINE := Color(0.3, 0.7, 1.0, 0.9)
 const MAGNET_HIT_RADIUS_PX := 6.0
 const MAGNET_RING_COLOR := Color(1.0, 0.85, 0.2, 0.95)
 const MAGNET_RING_WIDTH := 2.0
@@ -125,6 +128,10 @@ var _mmb_pressed: bool = false
 var _mmb_press_pos: Vector2 = Vector2.ZERO
 var _mmb_panning: bool = false
 var _pan_start_offset: Vector2 = Vector2.ZERO
+
+# Reference adjust-mode drag (move the reference image with LMB).
+var _reference_dragging: bool = false
+var _reference_drag_last_world: Vector2 = Vector2.ZERO
 
 # Space-to-pan: Space held → LMB-drag pans the view instead of selecting / marqueeing.
 var _space_held: bool = false
@@ -293,12 +300,15 @@ func _on_session_state_changed(hint: StringName) -> void:
 			queue_redraw()
 		&"test_seamless":
 			queue_redraw()
+		&"reference":
+			queue_redraw()
 
 
 func _on_node_changed() -> void:
 	_press_active = false
 	_pressed_index = -1
 	_drag_merge_into_insert = false
+	_reference_dragging = false
 	_marquee.release()
 	_drag_move.end()
 	_hit_tester.invalidate()
@@ -506,6 +516,10 @@ func _draw() -> void:
 	var s := size
 	draw_rect(Rect2(Vector2.ZERO, s), BG_COLOR, true)
 
+	# Reference image sits behind the grid/frame/polygon so the user can
+	# trace over it with all the editing affordances drawn on top.
+	_draw_reference()
+
 	_draw_grid()
 	_draw_axes()
 	_draw_frame()
@@ -567,6 +581,20 @@ func _draw_axes() -> void:
 		draw_line(Vector2(0, origin.y), Vector2(s.x, origin.y), GRID_AXIS_COLOR, 1.0)
 	if origin.x >= 0 and origin.x <= s.x:
 		draw_line(Vector2(origin.x, 0), Vector2(origin.x, s.y), GRID_AXIS_COLOR, 1.0)
+
+
+func _draw_reference() -> void:
+	if _session == null:
+		return
+	var ref = _session.ref_image
+	if ref == null or not ref.visible or ref.texture == null:
+		return
+	var tl := _view.world_to_screen(ref.rect.position)
+	var br := _view.world_to_screen(ref.rect.end)
+	var screen_rect := Rect2(tl, br - tl)
+	draw_texture_rect(ref.texture, screen_rect, false, Color(1.0, 1.0, 1.0, clampf(ref.opacity, 0.0, 1.0)))
+	if _session.ref_image_adjust_mode:
+		draw_rect(screen_rect, REFERENCE_ADJUST_OUTLINE, false, 1.5)
 
 
 func _draw_frame() -> void:
@@ -1361,13 +1389,47 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if _session == null or not _session.has_target() or _session.shortcuts == null:
 		return
-	if _session.shortcuts.match_event(key) != "cancel":
+	# Only act while the PolyPlus tab is actually showing — these shortcuts are
+	# scoped to the editor, not global (the canvas keeps a target across tabs).
+	if not is_visible_in_tree():
+		return
+	var action: String = _session.shortcuts.match_event(key)
+	# Paste the clipboard image as a reference. Routed here (in addition
+	# to _dispatch_action) so Ctrl+V works even when a toolbar button holds focus.
+	if action == "paste_reference":
+		_session.paste_reference()
+		get_viewport().set_input_as_handled()
+		return
+	if action != "cancel":
 		return
 	if _handle_escape():
 		get_viewport().set_input_as_handled()
 
 
 func _handle_mouse_button(event: InputEventMouseButton) -> void:
+	# Reference adjust mode takes over LMB (drag-move) and wheel (scale) so the
+	# reference image can be aligned. MMB still pans (falls through).
+	if _session != null and _session.ref_image_adjust_mode and _session.ref_image.has_image():
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				grab_focus()
+				_reference_dragging = true
+				_reference_drag_last_world = _view.screen_to_world(event.position)
+			else:
+				if _reference_dragging:
+					_session.save_reference()
+				_reference_dragging = false
+			accept_event()
+			return
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
+			_session.scale_reference(REFERENCE_SCALE_STEP, _view.screen_to_world(event.position))
+			accept_event()
+			return
+		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
+			_session.scale_reference(1.0 / REFERENCE_SCALE_STEP, _view.screen_to_world(event.position))
+			accept_event()
+			return
+
 	# In preview mode, intercept LMB (commit) and wheel (adjust). MMB still pans.
 	if _session != null and _session.preview_mode != PREVIEW_NONE:
 		if event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
@@ -1705,6 +1767,14 @@ func _on_lmb_release(pos: Vector2) -> void:
 func _handle_mouse_motion(event: InputEventMouseMotion) -> void:
 	_last_mouse_screen = event.position
 	cursor_world_changed.emit(_view.screen_to_world(event.position))
+	if _reference_dragging:
+		if _session == null or not _session.ref_image.has_image():
+			_reference_dragging = false
+			return
+		var w := _view.screen_to_world(event.position)
+		_session.move_reference(w - _reference_drag_last_world, false)
+		_reference_drag_last_world = w
+		return
 	if _space_panning:
 		_view.pan_from(_pan_start_offset, event.position - _space_pan_press_pos)
 		queue_redraw()
@@ -1899,6 +1969,8 @@ func _dispatch_action(action: String) -> bool:
 			_session.set_absolute_snap_enabled(not _session.absolute_snap_enabled)
 		"toggle_edge_insert":
 			_session.set_poly_edge_insert_enabled(not _session.poly_edge_insert_enabled)
+		"paste_reference":
+			_session.paste_reference()
 		"goto_blender_layer":
 			_session.set_active_layer(EditSession.ACTIVE_LAYER_BLENDER)
 		"new_polygon_layer":

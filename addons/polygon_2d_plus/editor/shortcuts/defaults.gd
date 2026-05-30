@@ -15,6 +15,7 @@ const DEFAULTS: Dictionary = {
 	# File
 	"file_new":           {"label": "New",                   "category": "File",      "key": KEY_N,        "mods": ["ctrl"]},
 	"open_shortcuts":     {"label": "Open Shortcuts Panel",  "category": "File",      "key": KEY_NONE,     "mods": []},
+	"paste_reference":    {"label": "Paste Reference Image",   "category": "File",     "key": KEY_V,        "mods": ["ctrl"]},
 
 	# Modes
 	"mode_vertex":        {"label": "Vertex Mode",          "category": "Modes",     "key": KEY_1,        "mods": []},

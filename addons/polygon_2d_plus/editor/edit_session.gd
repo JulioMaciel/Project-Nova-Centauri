@@ -14,6 +14,8 @@ const VertexPairing := preload("res://addons/polygon_2d_plus/editor/vertex_pairi
 const MirrorNormalize := preload("res://addons/polygon_2d_plus/editor/mirror_normalize.gd")
 const DebugRecorder := preload("res://addons/polygon_2d_plus/editor/debug_recorder.gd")
 const GeometryOps := preload("res://addons/polygon_2d_plus/editor/tools/geometry_ops.gd")
+const ReferenceImage := preload("res://addons/polygon_2d_plus/editor/reference_image.gd")
+const ReferenceStorage := preload("res://addons/polygon_2d_plus/editor/reference_storage.gd")
 
 # Single consolidated state signal. Consumers connect once and switch on the
 # hint to dispatch. Payload-carrying data is read directly from session fields.
@@ -59,6 +61,11 @@ const HINT_TEST_SEAMLESS := &"test_seamless"
 # Debug recorder toggle changed (started / stopped, including auto-disable
 # on resource swap). The toolbar button reflects the new pressed state.
 const HINT_DEBUG_RECORDING := &"debug_recording"
+# Reference image changed (pasted, opacity / visibility / placement, adjust
+# toggle, or cleared). The canvas redraws the reference image and the floating
+# Reference panel refreshes. Canvas-only state — persisted to a user:// sidecar
+# keyed by resource path, never into the PolyPlusArt.
+const HINT_REFERENCE := &"reference"
 
 # Per-entry layer kind, parallel to `Polygon2D.polygons` once written out.
 const LAYER_KIND_BLENDER := 0   # 3-vertex triangle belonging to the singleton Blender layer
@@ -213,6 +220,15 @@ var _pending_action_name: String = ""
 # recording before any art swap.
 var debug_recorder: RefCounted = null
 
+# Reference image (ReferenceImage, RefCounted) for the current target. Always
+# non-null; holds no texture until the user pastes one. Reloaded per target
+# from ReferenceStorage on set_resource. Named ref_image (not reference) to
+# avoid shadowing RefCounted.reference() which GDScript resolves first.
+var ref_image: RefCounted = null
+# When on, LMB-drag moves the reference and the wheel scales it instead of the
+# normal selection / zoom. Reset on every target switch. Session-only.
+var reference_adjust_mode: bool = false
+
 # Re-entrancy guard for the mirror-normalize follow-up. _normalize_mirror_now
 # commits its own (MERGE_ALL-merged) action; that commit fires
 # Resource.changed → _on_edited_resource_changed → notify_polygon_mutated.
@@ -240,6 +256,7 @@ func _init(p_undo_redo: EditorUndoRedoManager) -> void:
 	undo_redo = p_undo_redo
 	_cache = SessionCache.new()
 	recent_colors = PaletteStorage.load_from_disk(RECENT_PALETTE_PATH)
+	ref_image = ReferenceImage.new()
 
 
 # ---- Debug recorder -----------------------------------------------------
@@ -324,6 +341,7 @@ func set_resource(art: Resource) -> void:
 	layer_kind = _derive_layer_kind_from_resource()
 	blender_group = _derive_blender_group_from_resource()
 	_refresh_triangle_bag_from_active_layer()
+	_load_reference_for_target()
 	_rebuild_cache()
 	_emit_target_changed_hints()
 
@@ -373,6 +391,113 @@ func _emit_target_changed_hints() -> void:
 	state_changed.emit(HINT_ACTIVE_LAYER)
 	state_changed.emit(HINT_TRIANGLE_BAG)
 	state_changed.emit(HINT_MIRROR)
+	state_changed.emit(HINT_REFERENCE)
+
+
+# ---- Reference image ----------------------------------------------------
+
+# Stable persistence key for the open target — its resource path. Empty for an
+# unsaved resource, in which case the reference still works for the session but
+# isn't written to disk.
+func reference_key() -> String:
+	if edited_resource == null:
+		return ""
+	return edited_resource.resource_path
+
+
+func _load_reference_for_target() -> void:
+	reference_adjust_mode = false
+	ref_image = ReferenceImage.new()
+	var key := reference_key()
+	if key == "":
+		return
+	var d := ReferenceStorage.load_for(key)
+	if not d.is_empty():
+		ref_image.apply_dict(d)
+
+
+# Persist the current reference for the open target (or clear its entry when it
+# carries no image). No-op for unsaved resources.
+func save_reference() -> void:
+	var key := reference_key()
+	if key == "" or ref_image == null:
+		return
+	if ref_image.has_image():
+		ReferenceStorage.save_for(key, ref_image.to_dict())
+	else:
+		ReferenceStorage.clear_for(key)
+
+
+func paste_reference() -> bool:
+	if ref_image == null:
+		ref_image = ReferenceImage.new()
+	var art_name: String = reference_key().get_file().get_basename()
+	if not ref_image.paste_from_clipboard(frame_size, art_name):
+		return false
+	reference_adjust_mode = false
+	save_reference()
+	state_changed.emit(HINT_REFERENCE)
+	return true
+
+
+func set_reference_opacity(value: float) -> void:
+	if ref_image == null or not ref_image.has_image():
+		return
+	ref_image.opacity = clampf(value, 0.0, 1.0)
+	save_reference()
+	state_changed.emit(HINT_REFERENCE)
+
+
+func toggle_reference_visible() -> void:
+	if ref_image == null or not ref_image.has_image():
+		return
+	ref_image.visible = not ref_image.visible
+	save_reference()
+	state_changed.emit(HINT_REFERENCE)
+
+
+func fit_reference_to_frame() -> void:
+	if ref_image == null or not ref_image.has_image():
+		return
+	ref_image.fit_to_frame(frame_size)
+	save_reference()
+	state_changed.emit(HINT_REFERENCE)
+
+
+func clear_reference() -> void:
+	if ref_image == null:
+		return
+	ref_image.clear()
+	reference_adjust_mode = false
+	save_reference()
+	state_changed.emit(HINT_REFERENCE)
+
+
+func set_reference_adjust(enabled: bool) -> void:
+	var want: bool = enabled and ref_image != null and ref_image.has_image()
+	if reference_adjust_mode == want:
+		return
+	reference_adjust_mode = want
+	state_changed.emit(HINT_REFERENCE)
+
+
+# Move the reference by a world-space delta. `persist` is false during a live
+# drag (the canvas saves once on release) to avoid a JSON write every frame.
+func move_reference(world_delta: Vector2, persist: bool = true) -> void:
+	if ref_image == null or not ref_image.has_image():
+		return
+	ref_image.move(world_delta)
+	if persist:
+		save_reference()
+	state_changed.emit(HINT_REFERENCE)
+
+
+func scale_reference(factor: float, world_pivot: Vector2) -> void:
+	if ref_image == null or not ref_image.has_image():
+		return
+	ref_image.scale(factor, world_pivot)
+	save_reference()
+	state_changed.emit(HINT_REFERENCE)
 
 
 # `Resource.changed` is emitted by mutator helpers after every commit so

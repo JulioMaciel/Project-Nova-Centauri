@@ -8,6 +8,7 @@ const ShortcutSettingsUI := preload("res://addons/polygon_2d_plus/editor/shortcu
 const PolyPlusArtScript := preload("res://addons/polygon_2d_plus/nodes/poly_plus_art.gd")
 const ToolbarBuilder := preload("res://addons/polygon_2d_plus/editor/toolbar_builder.gd")
 const FloatingPanels := preload("res://addons/polygon_2d_plus/editor/floating_panels.gd")
+const ReferencePanel := preload("res://addons/polygon_2d_plus/editor/reference_panel.gd")
 
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
@@ -61,6 +62,7 @@ var _magnet_button: Button = null
 var _absolute_snap_button: Button = null
 var _snap_menu: MenuButton = null
 var _frame_menu: MenuButton = null
+var _reference_panel: RefCounted = null
 
 var _last_autosave_msec: int = 0
 var _autosave_in_progress: bool = false
@@ -98,6 +100,7 @@ func _ready() -> void:
 	_canvas_stack.add_child(_canvas)
 
 	_build_floating_panels()
+	_build_reference_panel()
 	_build_status_strip(root)
 
 	var timer := Timer.new()
@@ -133,6 +136,11 @@ func _build_floating_panels() -> void:
 	_preview_buttons = _floating_panels.preview_buttons
 	_ribbon_picker = _floating_panels.ribbon_picker
 	_edge_insert_button = _floating_panels.edge_insert_button
+
+
+func _build_reference_panel() -> void:
+	_reference_panel = ReferencePanel.new()
+	_reference_panel.build(_canvas_stack)
 
 
 func _build_status_strip(root: VBoxContainer) -> void:
@@ -191,6 +199,8 @@ func _wire_session() -> void:
 	_on_session_edge_insert_changed(_session.poly_edge_insert_enabled)
 	_on_session_test_seamless_changed(_session.test_seamless_enabled)
 	_on_session_debug_recording_changed(_session.is_debug_recording())
+	if _reference_panel != null:
+		_reference_panel.bind(_session)
 	_refresh_status_strip()
 
 
@@ -234,6 +244,9 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_on_session_test_seamless_changed(_session.test_seamless_enabled)
 		&"debug_recording":
 			_on_session_debug_recording_changed(_session.is_debug_recording())
+		&"reference":
+			if _reference_panel != null:
+				_reference_panel.refresh()
 		&"selection", &"locked", &"paired":
 			_refresh_floating_panels()
 			_refresh_status_strip()
@@ -268,6 +281,8 @@ func _on_target_changed() -> void:
 		_debug_button.visible = has_target
 	_on_session_active_layer_changed()
 	_refresh_floating_panels()
+	if _reference_panel != null:
+		_reference_panel.refresh()
 	_refresh_status_strip()
 
 
