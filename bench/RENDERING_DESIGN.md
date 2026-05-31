@@ -428,7 +428,18 @@ scale. The bench labels every CSV row with `renderer` + `msaa`; run
 | [poly_art_to_mesh.gd](poly_art_to_mesh.gd) | `PolyPlusArt → ArrayMesh` — **reusable runtime code** |
 | [atlas_baker.gd](atlas_baker.gd) + [atlas_quad.gdshader](atlas_quad.gdshader) | bake meshes → mipmapped atlas + quad material (the atlas tier) |
 | [world_scene.gd](world_scene.gd) + [wind.gdshader](wind.gdshader) | mode 4: layered terrain / shadows / wind-veg / moving creatures |
-| [bench_root.gd](bench_root.gd) | harness: 4 modes, layout, camera, sweeps |
+| [humanoid_gen.gd](humanoid_gen.gd) + [character_assembler.gd](character_assembler.gd) + [eye.gdshader](eye.gdshader) | mode 5: recolourable characters (skin/hair tone + animated eyes) — see below |
+| [bench_root.gd](bench_root.gd) | harness: 5 modes, layout, camera, sweeps |
 | [hud.gd](hud.gd) | perf readout (also feeds the CSV) |
 | [bench.tscn](bench.tscn) | scene; run with F6, or `-- sweep` for batch |
 | [README.md](README.md) | how to run + controls |
+
+## 13. Characters (skin tone + animated eyes)
+
+RimWorld-style runtime recolour (skin/hair) and animated eyes (gaze/blink/iris)
+are built on this same per-part-MultiMesh architecture — skin tone is just a flat
+`instance.color` sampled at spawn; eyes are the one part that needs a shader.
+Full design, data model, authoring UI, and how to run **bench mode 5** are in
+[CHARACTER_COLOR_DESIGN.md](CHARACTER_COLOR_DESIGN.md). The runtime bridge there
+(`poly_art_to_mesh.gd build_render_plan` → `character_assembler.gd`) is a superset
+of the converter above: an art with no `regions` still yields a single native part.

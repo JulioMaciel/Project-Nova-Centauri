@@ -6,6 +6,7 @@ const EditSession := preload("res://addons/polygon_2d_plus/editor/edit_session.g
 const GeometryOps := preload("res://addons/polygon_2d_plus/editor/tools/geometry_ops.gd")
 const ShortcutSettingsUI := preload("res://addons/polygon_2d_plus/editor/shortcuts/shortcut_settings_ui.gd")
 const PolyPlusArtScript := preload("res://addons/polygon_2d_plus/nodes/poly_plus_art.gd")
+const PolyRegion := preload("res://addons/polygon_2d_plus/nodes/poly_plus_region.gd")
 const ToolbarBuilder := preload("res://addons/polygon_2d_plus/editor/toolbar_builder.gd")
 const FloatingPanels := preload("res://addons/polygon_2d_plus/editor/floating_panels.gd")
 const ReferencePanel := preload("res://addons/polygon_2d_plus/editor/reference_panel.gd")
@@ -656,7 +657,20 @@ func _on_layer_visibility_toggled(layer_index: int) -> void:
 func _on_layer_rename_submitted(layer_index: int, new_name: String) -> void:
 	if _session == null or not _session.has_target():
 		return
+	# Capture the old layer name + kind before the rename so a region tagged on
+	# this layer follows it (regions bind to layers by name).
+	var art: Resource = _session.edited_resource
+	var kind := PolyRegion.LAYER_KIND_BLENDER
+	var old_name := ""
+	if layer_index < 0:
+		old_name = _session.blender_layer_name(-layer_index - 1)
+	else:
+		kind = PolyRegion.LAYER_KIND_POLYGON
+		old_name = _session.polygon_layer_name(layer_index)
 	_session.rename_layer(layer_index, new_name)
+	if art != null and old_name != new_name:
+		art.rename_region_layer(kind, old_name, new_name)
+		_autosave_current()
 
 
 func _on_layer_delete_pressed(layer_index: int) -> void:
@@ -666,12 +680,29 @@ func _on_layer_delete_pressed(layer_index: int) -> void:
 		_session.remove_blender_layer(-layer_index - 1)
 	else:
 		GeometryOps.remove_polygon_layer(_session, layer_index)
+	# Drop any region whose target layer just disappeared.
+	var art: Resource = _session.edited_resource
+	if art != null:
+		art.prune_orphan_regions()
+		_autosave_current()
 
 
 func _on_layer_reorder_requested(from_flat_idx: int, to_flat_idx: int) -> void:
 	if _session == null or not _session.has_target():
 		return
 	_session.reorder_polygon_layer(from_flat_idx, to_flat_idx)
+
+
+# Called by the region inspector after it mutates the active layer's role/rule.
+# Region data is runtime-colour metadata (no canvas geometry), so we just persist
+# the .tres; `refresh` rebuilds the inspector when the change alters which fields
+# show (role / rule-kind / palette size), but not on every live colour drag.
+func _on_region_edited(refresh: bool) -> void:
+	if _session == null or not _session.has_target():
+		return
+	_autosave_current()
+	if refresh:
+		_refresh_floating_panels()
 
 
 func _on_magnet_toggled(pressed: bool) -> void:

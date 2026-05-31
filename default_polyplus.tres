@@ -1,6 +1,8 @@
 [gd_resource type="Resource" script_class="PolyPlusArt" format=3 uid="uid://5pw7cnopex2h"]
 
 [ext_resource type="Script" uid="uid://7j65uy2qud8m" path="res://addons/polygon_2d_plus/nodes/poly_plus_art.gd" id="1_fm06u"]
+[ext_resource type="Script" uid="uid://7m66tut38xet" path="res://addons/polygon_2d_plus/nodes/poly_plus_region.gd" id="1_qux7d"]
+[ext_resource type="Script" uid="uid://bewhpykk35d2n" path="res://addons/polygon_2d_plus/nodes/poly_plus_role_def.gd" id="2_g8dou"]
 
 [resource]
 script = ExtResource("1_fm06u")

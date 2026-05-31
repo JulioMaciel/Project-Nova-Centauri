@@ -37,7 +37,7 @@ func _process(_dt: float) -> void:
 		return
 	var m := read_metrics()
 	var lines := PackedStringArray()
-	lines.append("MODE  [1-4]     : %s" % _ctx.get("mode_name", "-"))
+	lines.append("MODE  [1-5]     : %s" % _ctx.get("mode_name", "-"))
 	lines.append("renderer        : %s" % _ctx.get("renderer", "-"))
 	lines.append("instances        : %s  (per layer)" % _fmt_int(_ctx.get("per_layer", 0)))
 	lines.append("total instances  : %s" % _fmt_int(_ctx.get("total", 0)))
@@ -55,8 +55,9 @@ func _process(_dt: float) -> void:
 	if _ctx.has("note"):
 		lines.append("layers           : %s" % str(_ctx["note"]))
 	lines.append("")
-	lines.append("1-4 mode  [ ] count  zoom wheel/+-  F=full sweep")
+	lines.append("1-5 mode  [ ] count  zoom wheel/+-  F=full sweep")
 	lines.append("world: T G H C layers  M move  , . count  V=world sweep")
+	lines.append("characters(5): [ ] pawn count  (eyes animate live)")
 	_label.text = "\n".join(lines)
 
 

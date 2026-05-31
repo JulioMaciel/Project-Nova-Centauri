@@ -2,6 +2,9 @@
 extends RefCounted
 
 const EditSession := preload("res://addons/polygon_2d_plus/editor/edit_session.gd")
+const PolyRegion := preload("res://addons/polygon_2d_plus/nodes/poly_plus_region.gd")
+const PolyRole := preload("res://addons/polygon_2d_plus/nodes/poly_plus_role_def.gd")
+const PolyRule := preload("res://addons/polygon_2d_plus/nodes/poly_plus_color_rule.gd")
 
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
@@ -41,6 +44,7 @@ var selection_inspector: Control = null
 var selection_count_label: Label = null
 var selection_metrics: GridContainer = null
 var layers_list: VBoxContainer = null
+var regions_inspector: VBoxContainer = null
 var swatch_row: GridContainer = null
 
 var _host: Object = null
@@ -90,6 +94,7 @@ func refresh_all() -> void:
 	refresh_mode()
 	refresh_tools()
 	refresh_layers()
+	refresh_regions()
 	refresh_selection()
 	refresh_paint()
 
@@ -204,6 +209,279 @@ func refresh_layers() -> void:
 				"%d verts" % entry.size(), poly_position))
 		poly_position += 1
 	_resize_right_island_to_content.call_deferred()
+
+
+# ---- Roles manager + per-layer role assignment (per-art) -------------------
+
+func refresh_regions() -> void:
+	if regions_inspector == null:
+		return
+	_clear_children(regions_inspector)
+	if _session == null or not _session.has_target():
+		regions_inspector.visible = false
+		_resize_right_island_to_content.call_deferred()
+		return
+	regions_inspector.visible = true
+	var art: Resource = _session.edited_resource
+	_build_roles_section(art)
+	_build_region_section(art)
+	_resize_right_island_to_content.call_deferred()
+
+
+# ROLES: this art's role list (add / remove / rename). Roles are per-art, so a
+# plant art only ever shows the roles it defines — "Eye" never appears.
+func _build_roles_section(art: Resource) -> void:
+	var header := HBoxContainer.new()
+	header.add_child(_heading("ROLES"))
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(spacer)
+	var add_btn := MenuButton.new()
+	add_btn.text = "+"
+	add_btn.custom_minimum_size = Vector2(28, 22)
+	add_btn.tooltip_text = "Add a role (Tint = recolour region; Eye = animated eye sub-part)"
+	var pop := add_btn.get_popup()
+	for b in PolyRole.addable_behaviors():
+		pop.add_item("Add " + PolyRole.behavior_name(b), b)
+	pop.id_pressed.connect(_on_add_role)
+	header.add_child(add_btn)
+	regions_inspector.add_child(header)
+
+	if art.roles.is_empty():
+		regions_inspector.add_child(_muted_label("no roles — use + (Tint / Eye)"))
+		return
+	for role in art.roles:
+		if role != null:
+			regions_inspector.add_child(_make_role_row(role))
+
+
+func _make_role_row(role) -> Control:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var name_edit := LineEdit.new()
+	name_edit.text = role.name
+	name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_edit.custom_minimum_size = Vector2(70, 0)
+	name_edit.tooltip_text = "Role name (also the per-pawn parameter key for Tint roles) — Enter to rename"
+	name_edit.text_submitted.connect(_on_role_renamed.bind(role.name))
+	row.add_child(name_edit)
+	var tag := Label.new()
+	tag.text = PolyRole.behavior_name(role.behavior)
+	tag.add_theme_color_override("font_color", TEXT_MUTE)
+	row.add_child(tag)
+	var del := Button.new()
+	del.text = "x"
+	del.custom_minimum_size = Vector2(24, 22)
+	del.tooltip_text = "Remove role (layers using it revert to static)"
+	del.pressed.connect(_on_remove_role.bind(role.name))
+	row.add_child(del)
+	return row
+
+
+# REGION: assign one of the art's roles to the active layer; if that role has an
+# editable rule (Tint / Eye·Iris), edit the role's shared rule in place.
+func _build_region_section(art: Resource) -> void:
+	var ctx := _active_layer_ctx()
+	if ctx.is_empty():
+		return
+	regions_inspector.add_child(_heading("LAYER ROLE  ·  %s" % ctx.name))
+	var region = art.find_region(int(ctx.kind), String(ctx.name))
+	var cur: String = region.role_name if region != null else ""
+	var names: PackedStringArray = art.role_names()
+	var opt := OptionButton.new()
+	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	opt.add_item("— none (static) —", 0)
+	var sel := 0
+	for i in names.size():
+		opt.add_item(names[i], i + 1)
+		if names[i] == cur:
+			sel = i + 1
+	opt.select(sel)
+	opt.item_selected.connect(_on_layer_role_selected.bind(ctx, names))
+	regions_inspector.add_child(_labeled("Role", opt))
+
+	if cur != "":
+		var role = art.find_role(cur)
+		if role != null and role.has_editable_rule():
+			_build_rule_editor(role.name)
+		elif role != null:
+			regions_inspector.add_child(_muted_label("eye part · baked colour (set via the layer's vertices)"))
+
+
+func _build_rule_editor(role_name: String) -> void:
+	var rule = _role_rule(role_name)
+	if rule == null:
+		return
+	var kind: int = rule.kind
+	var kind_opt := OptionButton.new()
+	kind_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for k in ["Fixed", "Gradient", "Palette", "HSV range"]:
+		kind_opt.add_item(k)
+	kind_opt.select(kind)
+	kind_opt.item_selected.connect(_on_rule_kind_selected.bind(role_name))
+	regions_inspector.add_child(_labeled("Rule", kind_opt))
+
+	match kind:
+		PolyRule.Kind.FIXED:
+			regions_inspector.add_child(_labeled("Colour",
+				_rule_color_picker(role_name, "fixed", 0, rule.fixed_color)))
+		PolyRule.Kind.GRADIENT:
+			var lo := Color(0.96, 0.80, 0.68)
+			var hi := Color(0.36, 0.22, 0.14)
+			if rule.gradient != null and rule.gradient.get_point_count() >= 2:
+				lo = rule.gradient.get_color(0)
+				hi = rule.gradient.get_color(rule.gradient.get_point_count() - 1)
+			regions_inspector.add_child(_labeled("t = 0", _rule_color_picker(role_name, "grad_lo", 0, lo)))
+			regions_inspector.add_child(_labeled("t = 1", _rule_color_picker(role_name, "grad_hi", 1, hi)))
+		PolyRule.Kind.PALETTE:
+			var n: int = rule.palette.size()
+			var count := SpinBox.new()
+			count.min_value = 1
+			count.max_value = 8
+			count.value = maxi(1, n)
+			count.value_changed.connect(_on_rule_palette_count.bind(role_name))
+			regions_inspector.add_child(_labeled("Choices", count))
+			var grid := GridContainer.new()
+			grid.columns = 4
+			for i in maxi(1, n):
+				var c: Color = rule.palette[i] if i < rule.palette.size() else Color.WHITE
+				grid.add_child(_rule_color_picker(role_name, "palette", i, c))
+			regions_inspector.add_child(grid)
+		PolyRule.Kind.HSV_RANGE:
+			var cmin := Color.from_hsv(rule.hsv_min.x, rule.hsv_min.y, rule.hsv_min.z)
+			var cmax := Color.from_hsv(rule.hsv_max.x, rule.hsv_max.y, rule.hsv_max.z)
+			regions_inspector.add_child(_labeled("min", _rule_color_picker(role_name, "hsv_min", 0, cmin)))
+			regions_inspector.add_child(_labeled("max", _rule_color_picker(role_name, "hsv_max", 1, cmax)))
+
+
+func _rule_color_picker(role_name: String, slot: String, index: int, value: Color) -> ColorPickerButton:
+	var cp := ColorPickerButton.new()
+	cp.custom_minimum_size = Vector2(40, 26)
+	cp.color = value
+	cp.edit_alpha = false
+	# Live-edit the rule in memory; persist once on popup close (one file write,
+	# not one per drag frame). Structural changes (role/kind/count) persist now.
+	cp.color_changed.connect(_on_rule_color_changed.bind(role_name, slot, index))
+	cp.popup_closed.connect(_on_region_persist_only)
+	return cp
+
+
+func _active_layer_ctx() -> Dictionary:
+	if _session == null or not _session.has_target():
+		return {}
+	if _session.active_layer_index < 0:
+		var g: int = _session.active_blender_group()
+		return { "kind": PolyRegion.LAYER_KIND_BLENDER, "name": _session.blender_layer_name(g) }
+	return { "kind": PolyRegion.LAYER_KIND_POLYGON,
+		"name": _session.polygon_layer_name(_session.active_layer_index) }
+
+
+func _role_rule(role_name: String):
+	var role = _session.edited_resource.find_role(role_name)
+	if role == null:
+		return null
+	if role.rule == null:
+		role.rule = PolyRule.new()
+	return role.rule
+
+
+func _default_role_base(behavior_id: int) -> String:
+	match behavior_id:
+		PolyRole.Behavior.EYE_SCLERA: return "sclera"
+		PolyRole.Behavior.EYE_IRIS: return "iris"
+		PolyRole.Behavior.EYE_PUPIL: return "pupil"
+		PolyRole.Behavior.EYE_EYELID: return "eyelid"
+	return "tint"
+
+
+# ---- Mutations (all persist via the host's autosave path) ----
+
+func _on_add_role(behavior_id: int) -> void:
+	_session.edited_resource.add_role(_default_role_base(behavior_id), behavior_id)
+	_persist(true)
+
+
+func _on_remove_role(role_name: String) -> void:
+	_session.edited_resource.remove_role(role_name)
+	_persist(true)
+
+
+func _on_role_renamed(new_name: String, old_name: String) -> void:
+	_session.edited_resource.rename_role(old_name, new_name)
+	_persist(true)
+
+
+func _on_layer_role_selected(idx: int, ctx: Dictionary, names: PackedStringArray) -> void:
+	var role_name := "" if idx <= 0 else String(names[idx - 1])
+	_session.edited_resource.set_region_role(int(ctx.kind), String(ctx.name), role_name)
+	_persist(true)
+
+
+func _on_rule_kind_selected(idx: int, role_name: String) -> void:
+	var rule = _role_rule(role_name)
+	if rule != null:
+		rule.kind = idx
+	_persist(true)
+
+
+func _on_rule_palette_count(value: float, role_name: String) -> void:
+	var rule = _role_rule(role_name)
+	if rule == null:
+		return
+	var n := int(value)
+	var pal: PackedColorArray = rule.palette
+	var old: int = pal.size()
+	pal.resize(n)
+	for i in range(old, n):
+		pal[i] = Color.WHITE
+	rule.palette = pal
+	_persist(true)
+
+
+func _on_rule_color_changed(c: Color, role_name: String, slot: String, index: int) -> void:
+	var rule = _role_rule(role_name)
+	if rule == null:
+		return
+	match slot:
+		"fixed":
+			rule.fixed_color = c
+		"grad_lo", "grad_hi":
+			if rule.gradient == null:
+				rule.gradient = Gradient.new()
+			var gi: int = 0 if slot == "grad_lo" else maxi(1, rule.gradient.get_point_count() - 1)
+			rule.gradient.set_color(gi, c)
+		"palette":
+			var pal: PackedColorArray = rule.palette
+			if index >= pal.size():
+				pal.resize(index + 1)
+			pal[index] = c
+			rule.palette = pal
+		"hsv_min":
+			rule.hsv_min = Vector3(c.h, c.s, c.v)
+		"hsv_max":
+			rule.hsv_max = Vector3(c.h, c.s, c.v)
+
+
+func _on_region_persist_only() -> void:
+	_persist(false)
+
+
+func _persist(refresh: bool) -> void:
+	if _host != null and _host.has_method("_on_region_edited"):
+		_host.call("_on_region_edited", refresh)
+
+
+func _labeled(label: String, control: Control) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var l := Label.new()
+	l.text = label
+	l.custom_minimum_size = Vector2(60, 0)
+	l.add_theme_color_override("font_color", TEXT_DIM)
+	row.add_child(l)
+	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(control)
+	return row
 
 
 func refresh_selection() -> void:
@@ -326,6 +604,12 @@ func _build_right_island(canvas_stack: Control) -> void:
 	layers_list.add_theme_constant_override("separation", 4)
 	box.add_child(layers_list)
 	_layer_button_group = ButtonGroup.new()
+
+	# Region inspector for the active layer — its runtime role + colour rule
+	# (skin tone / hair / animated eyes). Rebuilt on every layer/selection change.
+	regions_inspector = VBoxContainer.new()
+	regions_inspector.add_theme_constant_override("separation", 6)
+	box.add_child(regions_inspector)
 
 	selection_inspector = VBoxContainer.new()
 	selection_inspector.add_theme_constant_override("separation", 8)

@@ -593,7 +593,7 @@ func _draw_reference() -> void:
 	var br := _view.world_to_screen(ref.rect.end)
 	var screen_rect := Rect2(tl, br - tl)
 	draw_texture_rect(ref.texture, screen_rect, false, Color(1.0, 1.0, 1.0, clampf(ref.opacity, 0.0, 1.0)))
-	if _session.ref_image_adjust_mode:
+	if _session.reference_adjust_mode:
 		draw_rect(screen_rect, REFERENCE_ADJUST_OUTLINE, false, 1.5)
 
 
@@ -1409,7 +1409,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 func _handle_mouse_button(event: InputEventMouseButton) -> void:
 	# Reference adjust mode takes over LMB (drag-move) and wheel (scale) so the
 	# reference image can be aligned. MMB still pans (falls through).
-	if _session != null and _session.ref_image_adjust_mode and _session.ref_image.has_image():
+	if _session != null and _session.reference_adjust_mode and _session.ref_image.has_image():
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
 				grab_focus()

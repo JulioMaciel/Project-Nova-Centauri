@@ -97,7 +97,7 @@ func refresh() -> void:
 		_visible_btn.set_pressed_no_signal(has_image and ref.visible)
 		_visible_btn.disabled = not has_image
 	if _adjust_btn != null:
-		_adjust_btn.set_pressed_no_signal(has_image and _session.ref_image_adjust_mode)
+		_adjust_btn.set_pressed_no_signal(has_image and _session.reference_adjust_mode)
 		_adjust_btn.disabled = not has_image
 
 	# Action buttons that need an image.

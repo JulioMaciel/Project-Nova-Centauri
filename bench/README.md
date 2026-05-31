@@ -31,8 +31,8 @@ monitor refresh.
 
 | key | action |
 |---|---|
-| `1` / `2` / `3` / `4` | mode: baseline / native MM / atlas MM / **world** (layered) |
-| `[` / `]` | step instance count (10k / 30k / 60k / 120k) |
+| `1` / `2` / `3` / `4` / `5` | mode: baseline / native MM / atlas MM / **world** / **characters** |
+| `[` / `]` | step instance count (modes 1-3: 10k-120k · mode 5: 100-5000 pawns) |
 | wheel, `+` / `-` | zoom (HUD shows effective on-screen tile px) |
 | arrows | pan |
 | `F` | run the **full** sweep (modes 1-3 then world) → `results.csv` + `world_results.csv` |
@@ -40,8 +40,9 @@ monitor refresh.
 | **world mode:** `M` | toggle creature motion (the buffer-churn cost) |
 | **world mode:** `,` / `.` | step creature count (0 / 250 / 500 / 1k / 2k / 5k) |
 | **world mode:** `V` | run the world sweep → `user://nc_bench/world_results.csv` |
+| **characters mode:** `[` / `]` | step pawn count (100 / 500 / 1k / 2k / 5k); eyes animate live |
 
-## The four modes
+## The modes
 
 - **1 baseline** — one `Polygon2D` per tile. The approach we're leaving; draw
   calls ≈ visible tiles. Hard-capped at 20k nodes (it crawls). *(See the cliff.)*
@@ -55,6 +56,11 @@ monitor refresh.
   wind-shader vegetation + moving creatures, all native MultiMeshes. Toggle layers
   to read **overdraw** (frame-time delta per layer); toggle motion to read
   **buffer churn** (per-frame cost of re-transforming movers).
+- **5 characters** — RimWorld-style recolourable pawns: a humanoid `PolyPlusArt`
+  split by `build_render_plan` into per-role MultiMesh parts (skin/hair tint +
+  one masked eye part). Per-pawn skin tone / hair / iris are sampled from authored
+  colour rules; eyes animate (gaze/blink) via the eye shader's `custom_data`. See
+  [CHARACTER_COLOR_DESIGN.md](CHARACTER_COLOR_DESIGN.md).
 
 ## What the pieces are
 
@@ -64,7 +70,10 @@ monitor refresh.
 | `poly_art_to_mesh.gd` | `PolyPlusArt → ArrayMesh` — **reusable runtime code** for the real game |
 | `atlas_baker.gd` + `atlas_quad.gdshader` | bake meshes → mipmapped atlas + quad material |
 | `world_scene.gd` + `wind.gdshader` | layered world (mode 4): terrain/shadows/wind-veg/creatures |
-| `bench_root.gd` | harness: modes, layout, camera, sweeps |
+| `humanoid_gen.gd` + `character_assembler.gd` + `eye.gdshader` | characters (mode 5): recolour + animated eyes |
+| `bench_root.gd` | harness: shared assets/layout, camera, HUD, selection model, sweeps |
+| `modes/bench_mode.gd` | base class for every mode: shared assets + grid maths + HUD interface |
+| `modes/mode_{baseline,native,atlas,world,characters}.gd` + `.tscn` | one scene + script per mode, each `extends BenchMode` |
 | `hud.gd` | perf readout (also feeds the CSV) |
 
 ## Reference results (RTX 4060 Ti, GL Compatibility, far zoom = whole map visible)

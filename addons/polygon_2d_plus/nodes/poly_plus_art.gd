@@ -31,6 +31,16 @@ class_name PolyPlusArt extends Resource
 # Parallel to `polygon_layers`: one display name per Polygon layer.
 @export var polygon_layer_names: Array[String] = []
 
+# Runtime-colour ROLES for the character-colour system, defined per-art (a plant
+# defines "leaf"/"stem"; a humanoid "skin"/"hair"/eye roles). Each role = name +
+# behaviour + colour rule; see `poly_plus_role_def.gd`. The Region inspector only
+# offers this art's roles, so "Eye" never appears on a plant. Empty for art that
+# isn't a recolourable character part.
+@export var roles: Array[PolyPlusRoleDef] = []
+# Each binds a named layer to one of `roles` (by name). Bound to layers by NAME so
+# they survive reorder/delete. See `poly_plus_region.gd`.
+@export var regions: Array[PolyPlusRegion] = []
+
 
 # Backward-compat shim: pre-rename `.tres` files serialized these arrays as
 # `tri_layer` / `poly_layers`. Route those names to the new fields on load.
@@ -71,6 +81,117 @@ func render_polygons() -> Array:
 	for poly in polygon_layers:
 		out.append(poly)
 	return out
+
+
+# ---- Roles (per-art runtime-colour role definitions).
+
+func find_role(role_name: String) -> PolyPlusRoleDef:
+	for r in roles:
+		if r != null and r.name == role_name:
+			return r
+	return null
+
+
+func role_names() -> PackedStringArray:
+	var out := PackedStringArray()
+	for r in roles:
+		if r != null:
+			out.append(r.name)
+	return out
+
+
+# Add a role with a unique name (auto-suffixed on collision). The editor calls
+# this from its "+ Add role" menu; behaviour is chosen there.
+func add_role(base_name: String, behavior: int) -> PolyPlusRoleDef:
+	var r := PolyPlusRoleDef.new()
+	r.name = _unique_role_name(base_name)
+	r.behavior = behavior
+	if PolyPlusRoleDef.is_tint(behavior) or behavior == PolyPlusRoleDef.Behavior.EYE_IRIS:
+		r.rule = PolyPlusColorRule.new()
+	roles.append(r)
+	return r
+
+
+func remove_role(role_name: String) -> void:
+	var kept: Array[PolyPlusRoleDef] = []
+	for r in roles:
+		if r != null and r.name != role_name:
+			kept.append(r)
+	roles = kept
+	# Detach any region that pointed at the removed role.
+	for reg in regions:
+		if reg != null and reg.role_name == role_name:
+			reg.role_name = ""
+
+
+func rename_role(old_name: String, new_name: String) -> void:
+	var role := find_role(old_name)
+	if role == null or old_name == new_name:
+		return
+	role.name = _unique_role_name(new_name)
+	for reg in regions:
+		if reg != null and reg.role_name == old_name:
+			reg.role_name = role.name
+
+
+func _unique_role_name(base: String) -> String:
+	var nm := base if base != "" else "role"
+	if find_role(nm) == null:
+		return nm
+	var i := 2
+	while find_role("%s_%d" % [nm, i]) != null:
+		i += 1
+	return "%s_%d" % [nm, i]
+
+
+# ---- Regions (bind a named layer to one of `roles`).
+
+# The region targeting (kind, layer_name), or null if the layer has none yet.
+func find_region(layer_kind: int, layer_name: String) -> PolyPlusRegion:
+	for r in regions:
+		if r != null and r.layer_kind == layer_kind and r.layer_name == layer_name:
+			return r
+	return null
+
+
+# Find-or-create the (unroled) region for a layer so the editor can assign a role.
+func ensure_region(layer_kind: int, layer_name: String) -> PolyPlusRegion:
+	var existing := find_region(layer_kind, layer_name)
+	if existing != null:
+		return existing
+	var r := PolyPlusRegion.new()
+	r.layer_kind = layer_kind
+	r.layer_name = layer_name
+	regions.append(r)
+	return r
+
+
+# Assign (or clear, with "") the active layer's role.
+func set_region_role(layer_kind: int, layer_name: String, role_name: String) -> void:
+	ensure_region(layer_kind, layer_name).role_name = role_name
+
+
+# Keep region bindings valid when a layer is renamed (the editor calls this from
+# its rename hook so a tagged layer doesn't orphan its role).
+func rename_region_layer(layer_kind: int, old_name: String, new_name: String) -> void:
+	for r in regions:
+		if r != null and r.layer_kind == layer_kind and r.layer_name == old_name:
+			r.layer_name = new_name
+
+
+# Drop any region whose target layer no longer exists. Called after layer
+# deletion to keep the array clean (orphans are harmless but accumulate).
+func prune_orphan_regions() -> void:
+	var kept: Array[PolyPlusRegion] = []
+	for r in regions:
+		if r == null:
+			continue
+		if r.layer_kind == PolyPlusRegion.LAYER_KIND_BLENDER:
+			if r.layer_name in blender_layer_names:
+				kept.append(r)
+		elif r.layer_name in polygon_layer_names:
+			kept.append(r)
+	regions = kept
 
 
 # True iff `vertex_idx` is referenced by any layer's entry. Used by the

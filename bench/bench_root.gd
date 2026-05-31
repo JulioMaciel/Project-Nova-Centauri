@@ -1,37 +1,48 @@
 extends Node2D
 
-# Rendering benchmark harness. Generates faithful PolyPlus art, then renders the
-# same tile layout four ways so the GPU cost of each can be read off the HUD /
-# CSV:
-#   MODE 1  baseline  — one Polygon2D per tile          (draw calls ≈ tiles)
-#   MODE 2  native    — one MultiMesh per art type      (draw calls ≈ art types)
-#   MODE 3  atlas     — one MultiMesh, baked atlas quad  (draw calls ≈ 1)
-#   MODE 4  world     — layered terrain + shadows + wind-veg + moving creatures,
-#                       for the two things single-layer can't show: combined
-#                       OVERDRAW (toggle layers) and buffer CHURN (toggle motion)
+# Rendering benchmark harness. Generates faithful PolyPlus art once, then hands a
+# shared, precomputed layout to one of five mode scenes so the GPU cost of each can
+# be read off the HUD / CSV:
+#   MODE 1  baseline   — one Polygon2D per tile          (draw calls ≈ tiles)
+#   MODE 2  native     — one MultiMesh per art type      (draw calls ≈ art types)
+#   MODE 3  atlas      — one MultiMesh, baked atlas quad  (draw calls ≈ 1)
+#   MODE 4  world      — layered terrain + shadows + wind-veg + moving creatures
+#   MODE 5  characters — recolourable pawns + animated eyes
 #
-# The layout (rotation, tint, art-type assignment) is precomputed once and
-# reused across every mode + count so comparisons are apples-to-apples. See the
-# approved plan at the repo root's sibling .claude/plans for the rationale.
+# Each mode lives in its own scene + script under res://bench/modes/ (all extending
+# BenchMode); this file is the harness that owns everything they share: the assets,
+# the camera, the HUD, the selection model (which mode + how many instances), input
+# routing, and the automated sweeps. The layout (rotation, tint, art-type) is
+# precomputed once and reused across every mode + count so comparisons are
+# apples-to-apples. See the approved plan at the repo root's sibling .claude/plans.
 
 const BenchArtGenRes := preload("res://bench/art_gen.gd")
 const PolyArtToMeshRes := preload("res://bench/poly_art_to_mesh.gd")
 const BenchAtlasBakerRes := preload("res://bench/atlas_baker.gd")
 const BenchHudRes := preload("res://bench/hud.gd")
-const BenchWorldRes := preload("res://bench/world_scene.gd")
+const HumanoidGenRes := preload("res://bench/humanoid_gen.gd")
 
-enum { MODE_BASELINE = 1, MODE_NATIVE = 2, MODE_ATLAS = 3, MODE_WORLD = 4 }
+enum { MODE_BASELINE = 1, MODE_NATIVE = 2, MODE_ATLAS = 3, MODE_WORLD = 4, MODE_CHARACTERS = 5 }
+
+const MODE_SCENES := {
+	MODE_BASELINE: preload("res://bench/modes/mode_baseline.tscn"),
+	MODE_NATIVE: preload("res://bench/modes/mode_native.tscn"),
+	MODE_ATLAS: preload("res://bench/modes/mode_atlas.tscn"),
+	MODE_WORLD: preload("res://bench/modes/mode_world.tscn"),
+	MODE_CHARACTERS: preload("res://bench/modes/mode_characters.tscn"),
+}
 
 const ART_TYPES := 24
-const FRAME := 128.0                       # art frame size / tile world size
+const FRAME := BenchMode.FRAME             # art frame size / tile world size
 const PRESETS := [10000, 30000, 60000, 120000]
 const MAX_PRESET := 120000
-const BASELINE_CAP := 20000                # Polygon2D mode hard cap (it crawls)
 const PAN_SPEED := 700.0                   # screen px/sec at zoom 1
 const ZOOM_MIN := 0.005
 const ZOOM_MAX := 8.0
 const CREATURE_PRESETS := [0, 250, 500, 1000, 2000, 5000]  # world-mode mover count
+const CHAR_PRESETS := [100, 500, 1000, 2000, 5000]         # characters-mode pawn count
 
+# ---- Shared assets (built once, injected into every mode) ----------------
 var _arts: Array = []                      # Array[PolyPlusArt]
 var _meshes: Array = []                    # Array[ArrayMesh], aligned to _arts
 var _quad_mesh: ArrayMesh
@@ -43,23 +54,23 @@ var _rot := PackedFloat32Array()
 var _tint := PackedColorArray()
 var _type := PackedInt32Array()
 
-var _mode := MODE_NATIVE
-var _count_idx := 1                        # PRESETS[1] = 30000
-var _render_nodes := 0
-var _baseline_capped := false
-var _busy := true                          # blocks input during init / sweep
+var _char_art: Resource                    # the humanoid PolyPlusArt (one species)
+var _char_plan: Dictionary = {}            # its render plan (built once)
 
-var _creature_idx := 3                     # CREATURE_PRESETS[3] = 1000
-var _creature_count := 1000
-var _world_node                            # BenchWorld (untyped), only in MODE_WORLD
+# ---- Selection model (owned here so it persists across mode switches) ----
+var _mode_id := MODE_NATIVE
+var _mode                                  # current BenchMode node (untyped)
+var _count_idx := 1                        # PRESETS[1] = 30000 (modes 1-4)
+var _char_idx := 1                         # CHAR_PRESETS[1] = 500 (mode 5)
+var _creature_idx := 3                     # CREATURE_PRESETS[3] = 1000 (mode 4)
+var _busy := true                          # blocks input during init / sweep
 
 var _renderer_label := ""                  # actual active renderer (CSV label)
 var _msaa_label := "off"                   # active 2D MSAA (CSV label)
 
-var _world: Node2D
+var _world: Node2D                         # container the active mode is parented to
 var _camera: Camera2D
 var _hud                                   # BenchHud (untyped to avoid class-cache coupling)
-var _grid_center := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -100,7 +111,13 @@ func _init_async() -> void:
 	_quad_mesh = baked.quad_mesh
 	_atlas_material = baked.material
 	_rects = baked.rects
-	print("[bench] ready. 1/2/3 modes, [ ] count, wheel/+- zoom, F sweep.")
+
+	# Characters: one humanoid art (a "species"), split into per-role parts once.
+	_char_art = HumanoidGenRes.generate()
+	_char_plan = PolyArtToMeshRes.build_render_plan(_char_art)
+	print("[bench] character plan: %d parts (%s)" % [
+		_char_plan.parts.size(), BenchMode.part_kinds(_char_plan)])
+	print("[bench] ready. 1-5 modes, [ ] count, wheel/+- zoom, F sweep.")
 
 	_busy = false
 	# Command-line auto-runs for batch: `-- sweep` (modes 1-3), `-- worldsweep`.
@@ -108,11 +125,10 @@ func _init_async() -> void:
 	if args.has("sweep"):
 		_run_sweep()
 	elif args.has("worldsweep"):
-		_mode = MODE_WORLD
-		_rebuild(true)
+		_activate_mode(MODE_WORLD, true)
 		_run_world_sweep()
 	else:
-		_rebuild(true)
+		_activate_mode(_mode_id, true)
 
 
 # ---- Layout -------------------------------------------------------------
@@ -131,124 +147,57 @@ func _precompute_layout() -> void:
 		_type[i] = i % ART_TYPES
 
 
-# Square-ish grid for `count` tiles; returns columns and sets `_grid_center`.
-func _grid_cols(count: int) -> int:
-	var cols := int(ceil(sqrt(float(count))))
-	var rows := int(ceil(float(count) / float(cols)))
-	_grid_center = Vector2(cols * FRAME * 0.5, rows * FRAME * 0.5)
-	return cols
+func _shared() -> Dictionary:
+	return {
+		"arts": _arts, "meshes": _meshes, "quad_mesh": _quad_mesh,
+		"atlas_material": _atlas_material, "rects": _rects,
+		"rot": _rot, "tint": _tint, "type_idx": _type, "char_plan": _char_plan,
+	}
 
 
-func _pos_at(i: int, cols: int) -> Vector2:
-	return Vector2(float(i % cols) * FRAME, float(i / cols) * FRAME)
+# ---- Mode lifecycle -----------------------------------------------------
+
+# Swap in a fresh instance of mode `id`, inject the shared assets, build, and
+# (optionally) fit the camera. Freeing + reinstancing mirrors the old per-mode
+# rebuild and resets world layer toggles to their defaults, as before.
+func _activate_mode(id: int, refit: bool) -> void:
+	if _mode != null:
+		_mode.queue_free()
+		_mode = null
+	_mode_id = id
+	var inst = MODE_SCENES[id].instantiate()
+	inst.inject(_shared())
+	_world.add_child(inst)
+	_mode = inst
+	_build_current(refit)
 
 
-# ---- Build per mode -----------------------------------------------------
-
-func _rebuild(refit: bool) -> void:
-	for c in _world.get_children():
-		c.queue_free()
-	_world_node = null
-	_baseline_capped = false
-	var count: int = PRESETS[_count_idx]
-	match _mode:
-		MODE_BASELINE: _build_baseline(count)
-		MODE_NATIVE: _build_native(count)
-		MODE_ATLAS: _build_atlas(count)
-		MODE_WORLD: _build_world(count)
-	_camera.position = _grid_center
+# Push the current selection's count onto the active mode and rebuild it.
+func _build_current(refit: bool) -> void:
+	if _mode == null:
+		return
+	match _mode_id:
+		MODE_CHARACTERS:
+			_mode.count = CHAR_PRESETS[_char_idx]
+		MODE_WORLD:
+			_mode.count = PRESETS[_count_idx]
+			_mode.creature_count = CREATURE_PRESETS[_creature_idx]
+		_:
+			_mode.count = PRESETS[_count_idx]
+	_mode.build()
+	_camera.position = _mode.grid_center
 	if refit:
-		_fit_zoom(count)
-
-
-func _build_world(count: int) -> void:
-	_grid_cols(count)  # sets _grid_center to the terrain grid centre
-	var w = BenchWorldRes.new()
-	_world.add_child(w)
-	_world_node = w
-	# veg at 1:1 terrain density so any visible patch overlaps → real overdraw.
-	w.setup(_meshes, FRAME, count, count, _creature_count)
-	_render_nodes = w.draw_nodes()
-
-
-func _build_baseline(count: int) -> void:
-	var eff: int = mini(count, BASELINE_CAP)
-	_baseline_capped = eff < count
-	var cols := _grid_cols(count)
-	for i in eff:
-		var art: Resource = _arts[_type[i]]
-		var p := Polygon2D.new()
-		p.polygon = art.polygon
-		p.polygons = art.render_polygons()
-		p.vertex_colors = art.vertex_colors
-		p.uv = art.uv
-		p.position = _pos_at(i, cols)
-		p.rotation = _rot[i]
-		p.modulate = _tint[i]
-		_world.add_child(p)
-	_render_nodes = eff
-
-
-func _build_native(count: int) -> void:
-	var cols := _grid_cols(count)
-	var per_type := PackedInt32Array()
-	per_type.resize(ART_TYPES)
-	for i in count:
-		per_type[_type[i]] += 1
-
-	var mmis: Array = []
-	var nodes := 0
-	for t in ART_TYPES:
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_2D
-		mm.use_colors = true
-		mm.mesh = _meshes[t]
-		mm.instance_count = per_type[t]
-		var mmi := MultiMeshInstance2D.new()
-		mmi.multimesh = mm
-		_world.add_child(mmi)
-		mmis.append(mmi)
-		if per_type[t] > 0:
-			nodes += 1
-
-	var cursors := PackedInt32Array()
-	cursors.resize(ART_TYPES)
-	for i in count:
-		var t := _type[i]
-		var mm: MultiMesh = mmis[t].multimesh
-		var k := cursors[t]
-		mm.set_instance_transform_2d(k, Transform2D(_rot[i], _pos_at(i, cols)))
-		mm.set_instance_color(k, _tint[i])
-		cursors[t] = k + 1
-	_render_nodes = nodes
-
-
-func _build_atlas(count: int) -> void:
-	var cols := _grid_cols(count)
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_2D
-	mm.use_colors = true
-	mm.use_custom_data = true
-	mm.mesh = _quad_mesh
-	mm.instance_count = count
-	for i in count:
-		var r: Rect2 = _rects[_type[i]]
-		mm.set_instance_transform_2d(i, Transform2D(_rot[i], _pos_at(i, cols)))
-		mm.set_instance_color(i, _tint[i])
-		mm.set_instance_custom_data(i, Color(r.position.x, r.position.y, r.size.x, r.size.y))
-	var mmi := MultiMeshInstance2D.new()
-	mmi.multimesh = mm
-	mmi.material = _atlas_material
-	_world.add_child(mmi)
-	_render_nodes = 1
+		_fit_zoom()
 
 
 # ---- Camera / input -----------------------------------------------------
 
-func _fit_zoom(count: int) -> void:
-	var cols := _grid_cols(count)
+func _fit_zoom() -> void:
+	var count: int = _mode.count
+	var spacing: float = _mode.spacing()
+	var cols: int = _mode.fit_cols(count)
 	var rows := int(ceil(float(count) / float(cols)))
-	var block := Vector2(cols * FRAME, rows * FRAME)
+	var block := Vector2(cols * spacing, rows * spacing)
 	var vp := get_viewport().get_visible_rect().size
 	var z: float = minf(vp.x / block.x, vp.y / block.y) * 0.92
 	_set_zoom(z)
@@ -273,63 +222,51 @@ func _unhandled_input(e: InputEvent) -> void:
 			KEY_2: _switch_mode(MODE_NATIVE)
 			KEY_3: _switch_mode(MODE_ATLAS)
 			KEY_4: _switch_mode(MODE_WORLD)
+			KEY_5: _switch_mode(MODE_CHARACTERS)
 			KEY_BRACKETLEFT: _step_count(-1)
 			KEY_BRACKETRIGHT: _step_count(1)
 			KEY_EQUAL, KEY_KP_ADD: _set_zoom(_camera.zoom.x * 1.1)
 			KEY_MINUS, KEY_KP_SUBTRACT: _set_zoom(_camera.zoom.x * 0.9)
 			KEY_F: _run_sweep()
-			# World-mode only: layer toggles, motion toggle, creature count, sweep.
-			KEY_T: _toggle_layer("terrain")
-			KEY_G: _toggle_layer("veg")
-			KEY_H: _toggle_layer("shadows")
-			KEY_C: _toggle_layer("creatures")
-			KEY_M: _toggle_motion()
+			# World-mode count + sweep (creature count persists across rebuilds).
 			KEY_COMMA: _step_creatures(-1)
 			KEY_PERIOD: _step_creatures(1)
-			KEY_V: if _mode == MODE_WORLD: _run_world_sweep()
+			KEY_V: if _mode_id == MODE_WORLD: _run_world_sweep()
+			# Anything else (e.g. world layer toggles T/G/H/C/M) goes to the mode.
+			_:
+				if _mode != null:
+					_mode.handle_key(e.keycode)
 
 
 func _switch_mode(m: int) -> void:
-	if m == _mode:
+	if m == _mode_id:
 		return
-	_mode = m
-	_rebuild(m == MODE_WORLD)   # refit entering world; keep zoom otherwise
+	# Refit entering world / characters (their grids are at a different scale);
+	# keep zoom otherwise so 1↔2↔3 stay comparable.
+	_activate_mode(m, m == MODE_WORLD or m == MODE_CHARACTERS)
 
 
 func _step_count(dir: int) -> void:
-	_count_idx = clampi(_count_idx + dir, 0, PRESETS.size() - 1)
-	_rebuild(true)    # refit on count change
-
-
-func _toggle_layer(which: String) -> void:
-	if _mode != MODE_WORLD or _world_node == null:
-		return
-	var cur: bool = {
-		"terrain": _world_node.show_terrain, "veg": _world_node.show_veg,
-		"shadows": _world_node.show_shadows, "creatures": _world_node.show_creatures,
-	}[which]
-	_world_node.set_layer(which, not cur)
-	_render_nodes = _world_node.draw_nodes()
-
-
-func _toggle_motion() -> void:
-	if _mode != MODE_WORLD or _world_node == null:
-		return
-	_world_node.creatures_move = not _world_node.creatures_move
+	if _mode_id == MODE_CHARACTERS:
+		_char_idx = clampi(_char_idx + dir, 0, CHAR_PRESETS.size() - 1)
+	else:
+		_count_idx = clampi(_count_idx + dir, 0, PRESETS.size() - 1)
+	_build_current(true)    # refit on count change
 
 
 func _step_creatures(dir: int) -> void:
-	if _mode != MODE_WORLD:
+	if _mode_id != MODE_WORLD:
 		return
 	_creature_idx = clampi(_creature_idx + dir, 0, CREATURE_PRESETS.size() - 1)
-	_creature_count = CREATURE_PRESETS[_creature_idx]
-	_rebuild(false)
+	_build_current(false)
 
 
 func _process(_dt: float) -> void:
 	if _busy:
 		_push_hud()
 		return
+	if _mode != null:
+		_mode.process_mode(_dt)
 	var move := Vector2.ZERO
 	if Input.is_key_pressed(KEY_LEFT): move.x -= 1.0
 	if Input.is_key_pressed(KEY_RIGHT): move.x += 1.0
@@ -343,42 +280,12 @@ func _process(_dt: float) -> void:
 func _push_hud() -> void:
 	if _hud == null:
 		return
-	if _mode == MODE_WORLD and _world_node != null:
-		var st: Dictionary = _world_node.stats()
-		var total: int = int(st.terrain) + int(st.veg) + int(st.creatures)
-		_hud.update_context({
-			"mode_name": _mode_name(),
-			"per_layer": total / maxi(1, _render_nodes),
-			"total": total,
-			"art_types": ART_TYPES,
-			"layers": _render_nodes,
-			"zoom": _camera.zoom.x,
-			"tile_px": FRAME * _camera.zoom.x,
-			"renderer": "%s  msaa:%s" % [_renderer_label, _msaa_label],
-			"note": "T:%s G:%s H:%s creat:%d mov:%s" % [
-				_onoff(int(st.terrain) > 0), _onoff(int(st.veg) > 0),
-				_onoff(st.shadows), int(st.creatures), _onoff(st.moving)],
-		})
-		return
-	var count: int = PRESETS[_count_idx]
-	var total: int = mini(count, BASELINE_CAP) if _mode == MODE_BASELINE else count
-	var mname := _mode_name()
-	if _busy and _arts.is_empty():
-		mname = "baking..."
-	_hud.update_context({
-		"mode_name": mname,
-		"per_layer": (total / maxi(1, _render_nodes)),
-		"total": total,
-		"art_types": ART_TYPES,
-		"layers": _render_nodes,
-		"zoom": _camera.zoom.x,
-		"tile_px": FRAME * _camera.zoom.x,
-		"renderer": "%s  msaa:%s" % [_renderer_label, _msaa_label],
-	})
-
-
-func _onoff(b: bool) -> String:
-	return "Y" if b else "-"
+	var ctx: Dictionary = _mode.hud_context() if _mode != null else {"mode_name": "baking..."}
+	# Camera + renderer fields are the harness's to report; the mode owns the rest.
+	ctx["zoom"] = _camera.zoom.x
+	ctx["tile_px"] = FRAME * _camera.zoom.x
+	ctx["renderer"] = "%s  msaa:%s" % [_renderer_label, _msaa_label]
+	_hud.update_context(ctx)
 
 
 func _msaa_to_label(m: int) -> String:
@@ -387,19 +294,6 @@ func _msaa_to_label(m: int) -> String:
 		Viewport.MSAA_4X: return "4x"
 		Viewport.MSAA_8X: return "8x"
 	return "off"
-
-
-func _mode_name() -> String:
-	match _mode:
-		MODE_BASELINE:
-			return "1 baseline (Polygon2D/tile)%s" % (" [CAP 20k]" if _baseline_capped else "")
-		MODE_NATIVE:
-			return "2 native MultiMesh/type"
-		MODE_ATLAS:
-			return "3 atlas MultiMesh (1 node)"
-		MODE_WORLD:
-			return "4 world (layered + moving)"
-	return "-"
 
 
 # ---- Automated sweep ----------------------------------------------------
@@ -421,20 +315,20 @@ func _run_sweep() -> void:
 	var ts := Time.get_datetime_string_from_system()
 
 	var zooms := [["near", 0.5], ["far", 3.0 / FRAME]]
-	for mode in [MODE_BASELINE, MODE_NATIVE, MODE_ATLAS]:
-		_mode = mode
+	for mode_id in [MODE_BASELINE, MODE_NATIVE, MODE_ATLAS]:
+		_activate_mode(mode_id, false)
 		for ci in PRESETS.size():
 			_count_idx = ci
-			_rebuild(false)
+			_build_current(false)
 			var count: int = PRESETS[ci]
 			for zl in zooms:
 				_set_zoom(zl[1])
 				var s: Dictionary = await _settle_and_sample(45, 60)
 				var tile_px := FRAME * float(zl[1])
 				f.store_line("%s,%s,%s,%d,%d,%s,%.4f,%.2f,%d,%.3f,%d,%d,%.2f,%.2f,%d" % [
-					ts, _renderer_label, _msaa_label, mode, count, zl[0], float(zl[1]), tile_px,
+					ts, _renderer_label, _msaa_label, mode_id, count, zl[0], float(zl[1]), tile_px,
 					s.fps, s.frame_ms, s.draw_calls, s.primitives,
-					s.video_mem / 1048576.0, s.texture_mem / 1048576.0, _render_nodes])
+					s.video_mem / 1048576.0, s.texture_mem / 1048576.0, _mode.render_nodes])
 				f.flush()  # survive an early quit mid-sweep
 	f.close()
 	print("[bench] sweep done -> ", ProjectSettings.globalize_path(path))
@@ -450,9 +344,8 @@ func _run_sweep() -> void:
 func _run_world_sweep() -> void:
 	if _busy:
 		return
-	if _world_node == null:
-		_mode = MODE_WORLD
-		_rebuild(true)
+	if _mode_id != MODE_WORLD or _mode == null:
+		_activate_mode(MODE_WORLD, true)
 	_busy = true
 	print("[bench] world sweep started...")
 	var dir := "user://nc_bench"
@@ -469,7 +362,7 @@ func _run_world_sweep() -> void:
 	# Mid zoom (~24 px/tile): a populated patch fills the screen so stacked layers
 	# actually overlap → real overdraw (far zoom would go sub-pixel).
 	var zoom := 24.0 / FRAME
-	_camera.position = _world_node.center()
+	_camera.position = _mode.center()
 	_set_zoom(zoom)
 	var tile_px := FRAME * zoom
 
@@ -477,7 +370,7 @@ func _run_world_sweep() -> void:
 	# (moving − static) frame_ms delta at each count is the per-frame upload cost.
 	for cc in [0, 500, 1000, 2000, 5000]:
 		for moving in [false, true]:
-			_config_world(terrain, terrain, cc, true, true, true, true, moving)
+			_mode.configure(terrain, terrain, cc, true, true, true, true, moving)
 			var s: Dictionary = await _settle_and_sample(45, 60)
 			_write_world_row(f, ts, "churn", terrain, terrain, cc, moving, "T+G+H+C", zoom, tile_px, s)
 
@@ -491,7 +384,7 @@ func _run_world_sweep() -> void:
 	]
 	for combo in combos:
 		var creatures_on: bool = combo[4]
-		_config_world(terrain, terrain, 1000, combo[1], combo[2], combo[3], creatures_on, true)
+		_mode.configure(terrain, terrain, 1000, combo[1], combo[2], combo[3], creatures_on, true)
 		var s2: Dictionary = await _settle_and_sample(45, 60)
 		_write_world_row(f, ts, "overdraw", terrain, terrain,
 			(1000 if creatures_on else 0), true, combo[0], zoom, tile_px, s2)
@@ -499,25 +392,14 @@ func _run_world_sweep() -> void:
 	f.close()
 	print("[bench] world sweep done -> ", ProjectSettings.globalize_path(path))
 	_busy = false
-	_rebuild(true)
-
-
-func _config_world(terrain: int, veg: int, creatures: int,
-		t: bool, g: bool, h: bool, c: bool, moving: bool) -> void:
-	_world_node.show_terrain = t
-	_world_node.show_veg = g
-	_world_node.show_shadows = h
-	_world_node.show_creatures = c
-	_world_node.setup(_meshes, FRAME, terrain, veg, creatures)
-	_world_node.creatures_move = moving
-	_render_nodes = _world_node.draw_nodes()
+	_build_current(true)
 
 
 func _write_world_row(f: FileAccess, ts: String, phase: String, terrain: int, veg: int,
 		creatures: int, moving: bool, layers: String, zoom: float, tile_px: float, s: Dictionary) -> void:
 	f.store_line("%s,%s,%s,%s,%d,%d,%d,%s,%s,%.4f,%.2f,%d,%.3f,%d,%d,%d" % [
 		ts, _renderer_label, _msaa_label, phase, terrain, veg, creatures, ("yes" if moving else "no"), layers,
-		zoom, tile_px, s.fps, s.frame_ms, s.draw_calls, s.primitives, _render_nodes])
+		zoom, tile_px, s.fps, s.frame_ms, s.draw_calls, s.primitives, _mode.render_nodes])
 	f.flush()
 
 

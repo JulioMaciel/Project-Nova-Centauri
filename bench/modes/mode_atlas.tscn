@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://c3omyibhbiv1p"]
+
+[ext_resource type="Script" uid="uid://b270xcnwjh52k" path="res://bench/modes/mode_atlas.gd" id="1"]
+
+[node name="ModeAtlas" type="Node2D" unique_id=665916792]
+script = ExtResource("1")
