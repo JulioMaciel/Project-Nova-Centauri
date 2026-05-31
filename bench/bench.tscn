@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://di8rl0w5v6qc8"]
+
+[ext_resource type="Script" uid="uid://cmexklpo17tyd" path="res://bench/bench_root.gd" id="1_bench"]
+
+[node name="Bench" type="Node2D" unique_id=252158337]
+script = ExtResource("1_bench")

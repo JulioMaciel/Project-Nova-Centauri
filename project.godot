@@ -11,7 +11,8 @@ config_version=5
 [application]
 
 config/name="Project Nova-Centauri"
-config/features=PackedStringArray("4.6", "GL Compatibility")
+run/main_scene="uid://di8rl0w5v6qc8"
+config/features=PackedStringArray("4.6", "Mobile")
 config/icon="res://icon.svg"
 
 [editor_plugins]
@@ -24,5 +25,4 @@ enabled=PackedStringArray("res://addons/ide/plugin.cfg", "res://addons/polygon_2
 
 [rendering]
 
-renderer/rendering_method="gl_compatibility"
-renderer/rendering_method.mobile="gl_compatibility"
+renderer/rendering_method="mobile"
