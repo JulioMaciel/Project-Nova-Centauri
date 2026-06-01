@@ -23,7 +23,6 @@ const DEFAULTS: Dictionary = {
 	"mode_face":          {"label": "Face Mode",            "category": "Modes",     "key": KEY_3,        "mods": []},
 	"mode_layer":         {"label": "Layer Mode",           "category": "Modes",     "key": KEY_4,        "mods": []},
 	"toggle_inner_edges": {"label": "Toggle Inner Edges",   "category": "Modes",     "key": KEY_2,        "mods": ["alt"]},
-	"toggle_layer_borders": {"label": "Toggle Layer Borders", "category": "Modes",   "key": KEY_3,        "mods": ["alt"]},
 
 	# Selection
 	"select_all":           {"label": "Select All",            "category": "Selection", "key": KEY_A,        "mods": ["ctrl"]},

@@ -50,7 +50,6 @@ var _floating_panels: RefCounted = null
 var _node_label: Label = null
 var _active_layer_label: Label = null
 var _inner_edges_button: Button = null
-var _layer_borders_button: Button = null
 var _preview_buttons: Dictionary = {}
 var _ribbon_picker: ColorPickerButton = null
 var _mirror_mode_button: Button = null
@@ -122,7 +121,6 @@ func _build_toolbar() -> void:
 	_node_label = _toolbar_builder.node_label
 	_active_layer_label = _toolbar_builder.active_layer_label
 	_inner_edges_button = _toolbar_builder.inner_edges_button
-	_layer_borders_button = _toolbar_builder.layer_borders_button
 	_mirror_mode_button = _toolbar_builder.mirror_mode_button
 	_test_seamless_button = _toolbar_builder.test_seamless_button
 	_snap_menu = _toolbar_builder.snap_menu
@@ -190,7 +188,6 @@ func _wire_session() -> void:
 	_on_frame_size_changed(_session.frame_size)
 	_on_mode_changed(_session.edit_mode)
 	_on_inner_edges_changed(_session.show_inner_edges)
-	_on_layer_borders_changed(_session.show_layer_borders)
 	_on_preview_changed(_session.preview_mode)
 	_on_session_paint_color_changed(_session.paint_color)
 	_on_session_mirror_changed(_session.mirror_enabled, _session.mirror_axis_x)
@@ -220,9 +217,6 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_on_mode_changed(_session.edit_mode)
 		&"inner_edges":
 			_on_inner_edges_changed(_session.show_inner_edges)
-		&"layer_borders":
-			_on_layer_borders_changed(_session.show_layer_borders)
-			_refresh_floating_panels()
 		&"preview":
 			_on_preview_changed(_session.preview_mode)
 		&"paint_color":
@@ -276,8 +270,6 @@ func _on_target_changed() -> void:
 		_test_seamless_button.visible = has_target
 	if _inner_edges_button != null:
 		_inner_edges_button.visible = has_target and _session.supports_inner_edges()
-	if _layer_borders_button != null:
-		_layer_borders_button.visible = has_target
 	if _debug_button != null:
 		_debug_button.visible = has_target
 	_on_session_active_layer_changed()
@@ -331,22 +323,6 @@ func _on_mode_changed(_mode: int) -> void:
 func _on_inner_edges_changed(enabled: bool) -> void:
 	if _inner_edges_button != null and _inner_edges_button.button_pressed != enabled:
 		_inner_edges_button.set_pressed_no_signal(enabled)
-
-
-func _on_layer_borders_changed(enabled: bool) -> void:
-	if _layer_borders_button != null and _layer_borders_button.button_pressed != enabled:
-		_layer_borders_button.set_pressed_no_signal(enabled)
-
-
-func _on_layer_borders_toggled(pressed: bool) -> void:
-	if _session != null:
-		_session.set_show_layer_borders(pressed)
-
-
-func _on_layer_border_toggled(layer_index: int) -> void:
-	if _session == null or not _session.has_target():
-		return
-	_session.toggle_layer_border(layer_index)
 
 
 func _on_preview_changed(_mode: int) -> void:
@@ -670,6 +646,7 @@ func _on_layer_rename_submitted(layer_index: int, new_name: String) -> void:
 	_session.rename_layer(layer_index, new_name)
 	if art != null and old_name != new_name:
 		art.rename_region_layer(kind, old_name, new_name)
+		art.rename_layer_border_layer(kind, old_name, new_name)
 		_autosave_current()
 
 
@@ -680,10 +657,11 @@ func _on_layer_delete_pressed(layer_index: int) -> void:
 		_session.remove_blender_layer(-layer_index - 1)
 	else:
 		GeometryOps.remove_polygon_layer(_session, layer_index)
-	# Drop any region whose target layer just disappeared.
+	# Drop any region / border whose target layer just disappeared.
 	var art: Resource = _session.edited_resource
 	if art != null:
 		art.prune_orphan_regions()
+		art.prune_orphan_layer_borders()
 		_autosave_current()
 
 

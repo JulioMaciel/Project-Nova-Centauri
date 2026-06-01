@@ -17,7 +17,6 @@ const CanvasEmptyOverlay := preload("res://addons/polygon_2d_plus/editor/canvas_
 const CanvasViewState := preload("res://addons/polygon_2d_plus/editor/canvas_view_state.gd")
 const CanvasHitTester := preload("res://addons/polygon_2d_plus/editor/canvas_hit_tester.gd")
 const MirrorNormalize := preload("res://addons/polygon_2d_plus/editor/mirror_normalize.gd")
-const ViewConfigStorage := preload("res://addons/polygon_2d_plus/editor/view_config_storage.gd")
 
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
@@ -78,8 +77,6 @@ const KEY_VERTEX_SELECT_COLOR := SETTING_PREFIX + "vertices/select_color"
 const KEY_VERTEX_RADIUS := SETTING_PREFIX + "vertices/radius"
 const KEY_FACE_HOVER_COLOR := SETTING_PREFIX + "faces/hover_color"
 const KEY_FACE_SELECT_COLOR := SETTING_PREFIX + "faces/select_color"
-# Polygon-layer outline width lives in the plugin folder (ViewConfigStorage),
-# not EditorSettings; its color is per-layer (EditSession.layer_outline_color).
 
 # Hover = dark gold (indicative of "under cursor"); selection = blue. These two
 # roles own their colors: gold means hover, blue means already-selected.
@@ -101,6 +98,8 @@ const EDGE_NON_ACTIVE_ALPHA := 0.35
 # Mirror Mode: right-half elements are read-only (auto-generated mirror of
 # the left). Dim them so the user reads the editable side at a glance.
 const MIRROR_READONLY_ALPHA := 0.4
+# Editor-only wireframe colour for the "Show triangles" border debug overlay.
+const BORDER_TRI_WIRE_COLOR := Color(0.15, 0.9, 1.0, 0.85)
 
 # Locked-vertex tint stays a fixed constant; locking is not user-themed.
 const VERTEX_LOCKED_COLOR := Color(0.45, 0.45, 0.5, 0.95)
@@ -526,9 +525,8 @@ func _draw() -> void:
 	if _session != null and _session.has_target():
 		if _session.test_seamless_enabled:
 			_draw_seamless_ghosts()
+		_draw_layer_border_fills()
 		_draw_polygon_fill()
-		_draw_polygon_layer_outlines()
-		_draw_blender_layer_borders()
 		_draw_face_highlights()
 		_draw_layer_mode_highlights()
 		_draw_edges()
@@ -658,90 +656,93 @@ func _draw_seamless_ghosts() -> void:
 			_draw_polygon_fill_at(Vector2(float(dx) * frame, float(dy) * frame))
 
 
-# Per-Polygon-layer outline ring. Walks every LAYER_KIND_POLYGON entry and
-# strokes its closed outline as a single polyline, independent of edit mode
-# and of the "Show edges" toggle (which gates the per-edge render). Color
-# and width come from EditorSettings polygon_2d_plus/layers/outline_*.
-# Non-active Polygon layers render dimmed (alpha × EDGE_NON_ACTIVE_ALPHA),
-# matching the dimming applied to edges and vertices.
-func _draw_polygon_layer_outlines() -> void:
-	if not _session.show_layer_borders:
+# Filled WYSIWYG preview of each layer's external BORDER — the real mitered
+# outward stroke baked into the render mesh (PolyLayerBorder). Drawn behind the
+# polygon fill so each fill tucks over its border's inner edge. Polygon layers are
+# bordered per entry (authoritative + baked mirror copy, so both halves show);
+# Blender layers from the silhouette of all the group's triangles (both mirror
+# halves at once). Visibility is the per-layer "Enabled" flag on the style. Runs
+# on the LIVE session points so dragging a vertex updates the border immediately.
+func _draw_layer_border_fills() -> void:
+	var art: Resource = _session.edited_resource
+	if art == null or (art.layer_borders as Array).is_empty():
 		return
 	var pts: PackedVector2Array = _session.current_polygon()
 	if pts.is_empty():
 		return
+	var active: int = _session.active_layer_index
+	var clip: float = _session.mirror_axis_x if _session.mirror_enabled else NAN
+
+	# Polygon layers — one border per entry; a mirror entry (baked right half)
+	# inherits the previous authoritative entry's style.
 	var polys: Array = _session.current_polygons()
 	var kinds: PackedByteArray = _session.layer_kind
-	var active: int = _session.active_layer_index
-	var width: float = ViewConfigStorage.outline_width()
-	var poly_position: int = -1
 	var current_owner: int = -1
+	var last_style: PolyPlusLayerBorder = null
+	var last_show := false
 	for i in polys.size():
 		if i >= kinds.size() or kinds[i] != _session.LAYER_KIND_POLYGON:
 			continue
-		var is_mirror: bool = _session.is_mirror_entry(i)
-		if not is_mirror:
-			poly_position += 1
+		var style: PolyPlusLayerBorder
+		if _session.is_mirror_entry(i):
+			style = last_style   # mirror entry shares the auth layer's style + overlay
+		else:
 			current_owner = i
+			var nm: String = _session.polygon_layer_name(i)
+			style = art.find_layer_border(PolyPlusRegion.LAYER_KIND_POLYGON, nm)
+			last_style = style
+			last_show = _session.is_border_tris_shown(PolyPlusRegion.LAYER_KIND_POLYGON, nm)
 		if _session.is_entry_hidden(i):
 			continue
-		var slot: int = max(0, poly_position)
+		if style == null or not style.enabled or style.width <= 0.0:
+			continue
 		var owner: int = current_owner if current_owner >= 0 else i
-		if _session.is_layer_border_hidden(owner):
-			continue
-		var outline: PackedInt32Array = polys[i]
-		var sz: int = outline.size()
-		if sz < 3:
-			continue
-		var loop := PackedVector2Array()
-		for k in sz:
-			var vi: int = outline[k]
-			if vi < 0 or vi >= pts.size():
-				loop.clear()
-				break
-			loop.push_back(_view.world_to_screen(pts[vi]))
-		if loop.is_empty():
-			continue
-		loop.push_back(loop[0])
-		var col: Color = EditSession.layer_outline_color(slot)
-		if owner != active:
-			col = Color(col.r, col.g, col.b, col.a * EDGE_NON_ACTIVE_ALPHA)
-		elif is_mirror:
-			col = Color(col.r, col.g, col.b, col.a * MIRROR_READONLY_ALPHA)
-		draw_polyline(loop, col, max(width, 1.0))
+		_fill_border(PolyLayerBorder.build_loop_border(pts, polys[i], style.width, style.color, clip),
+			style.color, owner != active, last_show)
 
-
-# Border (outline ring) for each Blender layer: the perimeter edges of the
-# group's triangles, stroked in the layer color. Mirrors the polygon-outline
-# gating — global show_layer_borders, per-layer border hide, whole-layer hide,
-# and non-active dimming.
-func _draw_blender_layer_borders() -> void:
-	if not _session.show_layer_borders:
-		return
-	var pts: PackedVector2Array = _session.current_polygon()
-	if pts.is_empty():
-		return
-	var active: int = _session.active_layer_index
-	var width: float = ViewConfigStorage.outline_width()
+	# Blender layers — silhouette of the whole group (both mirror halves at once).
 	for g in _session.blender_layer_count():
 		var owner: int = EditSession.blender_active_index(g)
-		if _session.is_layer_hidden(owner) or _session.is_layer_border_hidden(owner):
+		if _session.is_layer_hidden(owner):
 			continue
+		var nm: String = _session.blender_layer_name(g)
+		var style: PolyPlusLayerBorder = art.find_layer_border(
+			PolyPlusRegion.LAYER_KIND_BLENDER, nm)
+		if style == null or not style.enabled or style.width <= 0.0:
+			continue
+		var show_tris: bool = _session.is_border_tris_shown(PolyPlusRegion.LAYER_KIND_BLENDER, nm)
 		var segs: PackedInt32Array = _session.blender_group_boundary_segments(g)
 		if segs.is_empty():
 			continue
-		var col: Color = EditSession.layer_outline_color(g)
-		if owner != active:
-			col = Color(col.r, col.g, col.b, col.a * EDGE_NON_ACTIVE_ALPHA)
-		var w: float = max(width, 1.0)
-		var i: int = 0
-		while i + 1 < segs.size():
-			var a: int = segs[i]
-			var b: int = segs[i + 1]
-			i += 2
-			if a < 0 or a >= pts.size() or b < 0 or b >= pts.size():
-				continue
-			draw_line(_view.world_to_screen(pts[a]), _view.world_to_screen(pts[b]), col, w)
+		for loop in PolyLayerBorder.stitch_segments(segs):
+			_fill_border(PolyLayerBorder.build_loop_border(pts, loop, style.width, style.color, clip),
+				style.color, owner != active, show_tris)
+
+
+# Draw a border geometry dict (verts/indices) filled, world→screen, dimmed when
+# its layer isn't the active one (matching the editor's non-active fade). When
+# `show_tris` is set, also stroke each triangle's edges (editor-only debug
+# wireframe — never rendered).
+func _fill_border(geo: Dictionary, color: Color, dim: bool, show_tris: bool = false) -> void:
+	var verts: PackedVector2Array = geo.verts
+	var indices: PackedInt32Array = geo.indices
+	if indices.is_empty():
+		return
+	var col: Color = color
+	if dim:
+		col = Color(col.r, col.g, col.b, col.a * EDGE_NON_ACTIVE_ALPHA)
+	var flat := PackedColorArray([col, col, col])
+	var k: int = 0
+	while k + 2 < indices.size():
+		var a: Vector2 = _view.world_to_screen(verts[indices[k]])
+		var b: Vector2 = _view.world_to_screen(verts[indices[k + 1]])
+		var c: Vector2 = _view.world_to_screen(verts[indices[k + 2]])
+		draw_polygon(PackedVector2Array([a, b, c]), flat)
+		if show_tris:
+			draw_line(a, b, BORDER_TRI_WIRE_COLOR, 1.0)
+			draw_line(b, c, BORDER_TRI_WIRE_COLOR, 1.0)
+			draw_line(c, a, BORDER_TRI_WIRE_COLOR, 1.0)
+		k += 3
 
 
 func _setting_color(key: String, fallback: Color) -> Color:
@@ -1206,6 +1207,13 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 			delta_world, indices, _drag_move.original_pts,
 			counterparts, mirror_on, axis_x, float(_session.frame_size))
 	var mirror_delta := Vector2(-delta_world.x, delta_world.y)
+	# In Layer mode, keep each moving layer's external border on its own half too
+	# (the border extends past the geometry by its width), so it can't bleed across
+	# the mirror seam. Other modes move individual verts, where the border isn't a
+	# rigid whole-layer offset, so no inset.
+	var border_inset: float = 0.0
+	if mirror_on and _session.edit_mode == MODE_LAYER:
+		border_inset = _max_selected_border_width()
 	for i in sorted:
 		if processed.has(i):
 			continue
@@ -1213,7 +1221,7 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 		# Mirror Mode: pin on-axis verts to the axis; block left↔right crossing.
 		if mirror_on:
 			placed = MirrorNormalize.clamp_to_authoritative_side(
-					_drag_move.original_pts[i], placed, axis_x)
+					_drag_move.original_pts[i], placed, axis_x, border_inset)
 		new_pts[i] = placed
 		processed[i] = true
 		var m: int = int(counterparts.get(i, -1))
@@ -1236,6 +1244,28 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 	if mirror_on:
 		_apply_mirror_topology_preview(new_pts, counterparts, axis_x)
 	queue_redraw()
+
+
+# Largest enabled external-border width among the layers currently selected /
+# being moved (Layer mode). Used to inset the Mirror keep-out band so a bordered
+# layer's stroke can't cross the mirror seam. Canonical layer index encoding:
+# >= 0 is a Polygon entry index, < 0 is a Blender group (-index - 1).
+func _max_selected_border_width() -> float:
+	var art: Resource = _session.edited_resource
+	if art == null:
+		return 0.0
+	var w := 0.0
+	for li in _session.selected_layers:
+		var style: PolyPlusLayerBorder
+		if li < 0:
+			style = art.find_layer_border(PolyPlusRegion.LAYER_KIND_BLENDER,
+				_session.blender_layer_name(-li - 1))
+		else:
+			style = art.find_layer_border(PolyPlusRegion.LAYER_KIND_POLYGON,
+				_session.polygon_layer_name(li))
+		if style != null and style.enabled:
+			w = maxf(w, style.width)
+	return w
 
 
 func _apply_mirror_topology_preview(new_pts: PackedVector2Array,
@@ -1898,8 +1928,6 @@ func _dispatch_action(action: String) -> bool:
 		"toggle_inner_edges":
 			if _session.supports_inner_edges():
 				_session.set_show_inner_edges(not _session.show_inner_edges)
-		"toggle_layer_borders":
-			_session.set_show_layer_borders(not _session.show_layer_borders)
 		"select_all":
 			_session.select_all()
 		"invert_selection":

@@ -97,9 +97,11 @@ static func _padded_uv(src: PackedVector2Array, polygon: PackedVector2Array, fra
 #   - unroled layers → one static part (baked colours)
 #
 # An art with no roled regions yields a single static part == `to_array_mesh()`, so
-# the plan is a strict superset of the old converter. Returns:
+# the plan is a strict superset of the old converter. Per-layer external borders
+# (if any) prepend one extra static-coloured "border" part that draws behind the
+# fills. Returns:
 #   { "frame_size": float, "parts": Array[ {
-#         "kind": "static"|"tint"|"eye", "role_name": String, "name": String,
+#         "kind": "static"|"tint"|"eye"|"border", "role_name": String, "name": String,
 #         "mesh": ArrayMesh, "rule": PolyPlusColorRule|null,
 #         "iris_rule": PolyPlusColorRule|null,  # eye part only — palette
 #         "iris_param": String                  # eye part only — per-pawn iris key
@@ -166,7 +168,34 @@ static func build_render_plan(art: Resource) -> Dictionary:
 		plan.parts.append({ "kind": "eye", "role_name": "", "name": "eye",
 			"mesh": _submesh(polygon, colors, uvs, eye_tris, eye_mask),
 			"rule": null, "iris_rule": iris_rule, "iris_param": iris_param })
+
+	# External borders: one static-coloured part PREPENDED so it draws behind the
+	# fills (each fill tucks over its border's inner edge → only the outward ring
+	# shows). The border colour rides on the mesh vertices and instance.color stays
+	# WHITE, so a layer's tint role never recolours its border. Renders exactly
+	# like the static part (kind "border" is neither "tint" nor "eye").
+	var border_mesh := _border_mesh(art)
+	if border_mesh != null:
+		plan.parts.insert(0, { "kind": "border", "role_name": "", "name": "border",
+			"mesh": border_mesh, "rule": null })
 	return plan
+
+
+# ArrayMesh of every enabled per-layer external border, or null if none.
+static func _border_mesh(art: Resource) -> ArrayMesh:
+	var geo := PolyLayerBorder.build_art_border(art)
+	var verts: PackedVector2Array = geo.verts
+	if verts.is_empty():
+		return null
+	var mesh := ArrayMesh.new()
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_COLOR] = geo.colors
+	arrays[Mesh.ARRAY_TEX_UV] = geo.uvs
+	arrays[Mesh.ARRAY_INDEX] = geo.indices
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
 
 # Triangles (global vertex triples) owned by a region's target layer.

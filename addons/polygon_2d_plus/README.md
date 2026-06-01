@@ -27,9 +27,14 @@ same editor path.
 addons/polygon_2d_plus/
 ├── plugin.cfg                           # EditorPlugin registration
 ├── plugin.gd                            # @tool extends EditorPlugin — main entry
+├── poly_layer_border.gd                 # border tessellator (miter outward stroke + Blender silhouette) — shared editor + runtime
 ├── nodes/
-│   ├── poly_plus_art.gd                 # Resource class — authoritative art data
-│   └── poly_plus_instance.gd            # @tool extends Polygon2D — runtime renderer
+│   ├── poly_plus_art.gd                 # Resource class — authoritative art data (geometry, layers, regions, layer_borders)
+│   ├── poly_plus_instance.gd            # @tool extends Polygon2D — simple preview renderer (fill only; no borders)
+│   ├── poly_plus_layer_border.gd        # Resource — per-layer external border (enabled / width / colour), bound by name
+│   ├── poly_plus_region.gd              # Resource — binds a named layer to a runtime-colour role
+│   ├── poly_plus_role_def.gd            # Resource — a runtime-colour role (tint / eye behaviours + rule)
+│   └── poly_plus_color_rule.gd          # Resource — colour constraint for a role (fixed / gradient / palette / hsv)
 └── editor/
     ├── main_screen.gd                   # PolyPlus tab Control: toolbar + canvas + status bar
     ├── canvas_view.gd                   # pan / zoom / grid / frame / draw / input pipeline
@@ -49,7 +54,6 @@ addons/polygon_2d_plus/
     ├── reference_storage.gd             # persist reference images to user:// sidecar (keyed by art path)
     ├── reference_panel.gd               # floating panel: reference visibility / opacity / adjust-mode
     ├── palette_storage.gd               # persist recent-paint palette to user://
-    ├── view_config_storage.gd           # persist per-layer border color / width to view_config.json
     ├── debug_recorder.gd                # opt-in JSONL recorder: snapshots PolyPlusArt after each action
     ├── tools/
     │   ├── marquee.gd                   # box-select state machine
@@ -76,9 +80,12 @@ triangles are partitioned into **N independent named Blender layers** by
 each triangle) with one name per group in `blender_layer_names`;
 `polygon_layer_names` names the Polygon layers. Per-art settings
 (`frame_size`, `mirror_enabled`, `mirror_axis_x`, `locked_verts`,
-`vertex_pairs`) live on the same resource. (Per-layer show/hide and
-border visibility are editor-only session state — see
-`EditSession.hidden_layers` — and are intentionally **not** serialized.)
+`vertex_pairs`) live on the same resource, as do the runtime-colour
+`roles` / `regions` and the per-layer external `layer_borders` (each a
+`PolyPlusLayerBorder` bound to a layer by name). (Per-layer show/hide is
+editor-only session state — see `EditSession.hidden_layers` — and is
+intentionally **not** serialized; the border *geometry* is rendered, but
+its "show triangles" debug wireframe is likewise session-only.)
 
 A `PolyPlusInstance` (extends `Polygon2D`) is the runtime renderer:
 on `_ready` and on `Resource.changed`, it pushes `art.polygon` +
@@ -115,7 +122,8 @@ rather than greping blindly.
 | add / rename / remove a toolbar button or tooltip | [toolbar_builder.gd](addons/polygon_2d_plus/editor/toolbar_builder.gd) `_build_toolbar_shared()` / `_build_toolbar_tri_only()` / `_build_toolbar_poly_only()` |
 | register a new keyboard shortcut | [shortcuts/defaults.gd](addons/polygon_2d_plus/editor/shortcuts/defaults.gd) `DEFAULTS` dict + handler in [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) `_dispatch_action()` |
 | change canvas pan / zoom / grid / frame / mirror axis draw | [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) `_draw*` family |
-| change the art data model | [nodes/poly_plus_art.gd](addons/polygon_2d_plus/nodes/poly_plus_art.gd) (`polygon` / `vertex_colors` / `uv` / `blender_layer` / `blender_layer_groups` / `blender_layer_names` / `polygon_layers` / `polygon_layer_names` / `frame_size` / `mirror_*` / `locked_verts` / `vertex_pairs`) |
+| change the art data model | [nodes/poly_plus_art.gd](addons/polygon_2d_plus/nodes/poly_plus_art.gd) (`polygon` / `vertex_colors` / `uv` / `blender_layer` / `blender_layer_groups` / `blender_layer_names` / `polygon_layers` / `polygon_layer_names` / `roles` / `regions` / `layer_borders` / `frame_size` / `mirror_*` / `locked_verts` / `vertex_pairs`) |
+| change the per-layer border (mitered outward stroke) | data model [nodes/poly_plus_layer_border.gd](addons/polygon_2d_plus/nodes/poly_plus_layer_border.gd) + `PolyPlusArt.layer_borders` helpers; geometry [poly_layer_border.gd](addons/polygon_2d_plus/poly_layer_border.gd); editor UI [floating_panels.gd](addons/polygon_2d_plus/editor/floating_panels.gd) `_build_border_section`; preview [canvas_view.gd](addons/polygon_2d_plus/editor/canvas_view.gd) `_draw_layer_border_fills`; runtime bake `PolyArtToMesh.build_render_plan` |
 | change the runtime renderer | [nodes/poly_plus_instance.gd](addons/polygon_2d_plus/nodes/poly_plus_instance.gd) (`_resync` / `art` setter / `_ready`) |
 | change the layer model | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `layer_kind` / `active_layer_index` / `add_polygon_layer` / `set_active_layer` / `_sync_layer_kind_to_polygons` / `layer_for_face` / `layer_for_edge` / `layers_for_vertex` / `entry_to_layer_index` / `current_layer_verts` / `is_vertex_in_active_layer` |
 | add / change a selection helper | [edit_session.gd](addons/polygon_2d_plus/editor/edit_session.gd) `toggle_in_selection` / `select_only` / `add_to_selection` / `select_linked_from_hover` / `expand_to_linked` / `implied_vertex_set` |
@@ -131,7 +139,6 @@ rather than greping blindly.
 | change how a resource / node opens into the editor | [plugin.gd](addons/polygon_2d_plus/plugin.gd) `_handles` / `_edit` / `_on_editor_selection_changed` / `_resolve_art` |
 | change shortcut capture UI | [shortcuts/shortcut_settings_ui.gd](addons/polygon_2d_plus/editor/shortcuts/shortcut_settings_ui.gd) (registry storage lives in [shortcut_registry.gd](addons/polygon_2d_plus/editor/shortcuts/shortcut_registry.gd)) |
 | change reference image behavior | [reference_image.gd](addons/polygon_2d_plus/editor/reference_image.gd) + [reference_storage.gd](addons/polygon_2d_plus/editor/reference_storage.gd) + [reference_panel.gd](addons/polygon_2d_plus/editor/reference_panel.gd) |
-| change per-layer border/color persistence | [view_config_storage.gd](addons/polygon_2d_plus/editor/view_config_storage.gd) |
 
 ## How the editor is organised
 
@@ -298,11 +305,26 @@ shortcuts, default values, and exact numbers.
   while editing. Session-only; not persisted and not undone.
 - **Inner edges toggle**: shows / hides interior shared edges of
   Blender triangles for adjacency inspection. Session-only.
-- **Per-layer borders**: each Blender / Polygon layer gets a unique
-  colored outline ring in the canvas. Global toggle (show all / none)
-  plus per-row hide in the LAYERS panel. Color and width preferences
-  persist via `view_config_storage.gd`. Border state is session-only
-  (not undone).
+- **Per-layer external borders** (a real, rendered feature — not a debug
+  overlay): each Blender or Polygon layer can carry a crisp, sharp
+  **mitered outward stroke** with its own **width + colour**, edited in the
+  active layer's *LAYER BORDER* inspector section (enable / width / colour).
+  The border is **baked into the render mesh** by
+  `PolyArtToMesh.build_render_plan` (a prepended static-coloured `"border"`
+  part drawn behind the fills; the colour rides on the mesh vertices so a
+  tint role never recolours it) and previewed filled on the canvas
+  (`canvas_view.gd::_draw_layer_border_fills`). The geometry lives in
+  [`poly_layer_border.gd`](addons/polygon_2d_plus/poly_layer_border.gd):
+  each edge is offset outward into a quad (2 tris) and each convex corner
+  closed by 2 triangles at the miter apex; Blender layers derive their
+  silhouette from the group's boundary edges stitched into loops. Borders
+  are **mirror-aware** — both halves show, and each loop is clipped to its
+  own side of the mirror axis so a stroke can't bleed across the seam. The
+  border data (`PolyPlusLayerBorder`, bound to a layer by name) is
+  **serialized on the art**; a per-layer *Show triangles (editor)* checkbox
+  draws the border's triangle edges as a session-only wireframe.
+  (`PolyPlusInstance`, the simple `Polygon2D` preview node, renders fill
+  only — borders are part of the MultiMesh render path.)
 - **Reference image**: paste (Ctrl+V) drops a clipboard image as a
   canvas overlay. Adjust-mode (Shift+R) lets LMB-drag reposition it and
   wheel scale it. Opacity, show/hide, and adjust-mode are exposed in the
@@ -336,8 +358,6 @@ shortcuts, default values, and exact numbers.
   *Reset all to defaults* in the Shortcuts window) to revert.
 - **Per-user recent paint palette**:
   `user://polygon_2d_plus_palette.json`.
-- **Per-layer border / color config**:
-  `res://addons/polygon_2d_plus/view_config.json`.
 - **Per-art reference image + transform**:
   `user://polygon_2d_plus_ref_<hash>.json` (one sidecar per art resource
   path, managed by `reference_storage.gd`).
@@ -348,20 +368,20 @@ shortcuts, default values, and exact numbers.
   UndoRedo version delta). Auto-disables on art swap or 50 MB cap.
 - **Per-art data**: serialized to the `PolyPlusArt` `.tres` file —
   `polygon`, `vertex_colors`, `uv`, `blender_layer`, `blender_layer_groups`,
-  `blender_layer_names`, `polygon_layers`, `polygon_layer_names`,
-  `frame_size`, `mirror_enabled`, `mirror_axis_x`, `locked_verts`,
-  `vertex_pairs`. One art piece = one `.tres`; instancing is by
-  file-reference.
+  `blender_layer_names`, `polygon_layers`, `polygon_layer_names`, `roles`,
+  `regions`, `layer_borders`, `frame_size`, `mirror_enabled`, `mirror_axis_x`,
+  `locked_verts`, `vertex_pairs`. One art piece = one `.tres`; instancing is
+  by file-reference.
 - **Per-instance state**: only the `Polygon2D` transform + `modulate`
   + `z_index` live on the in-scene node. The strict-view rule: nodes
   carry no per-instance vertex overrides; if you need divergence,
   duplicate the resource or use *Make Local*.
 - **Not persisted** (session-only, reset on editor restart): edit
   mode, preview mode, snap value defaults, paint ribbon colour, hover
-  indices, inner-edge visibility, layer border visibility, vertex magnet
-  toggle, absolute-snap toggle, test-seamless toggle, Poly-mode
-  edge-insert toggle, active layer index, per-mode selection sets —
-  all editor workflow state.
+  indices, inner-edge visibility, the per-layer border "show triangles"
+  wireframe overlay, vertex magnet toggle, absolute-snap toggle,
+  test-seamless toggle, Poly-mode edge-insert toggle, active layer index,
+  per-mode selection sets — all editor workflow state.
 
 ## Renderer choice (2D-only)
 

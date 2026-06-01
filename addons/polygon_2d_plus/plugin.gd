@@ -81,9 +81,6 @@ func _register_editor_settings() -> void:
 	_register_color(es, "polygon_2d_plus/faces/hover_color",  Color(0.80, 0.58, 0.10, 0.32))
 	_register_color(es, "polygon_2d_plus/faces/select_color", Color(0.3, 0.7, 1.0, 0.45))
 
-	# Polygon-layer outline width is configured in the plugin folder
-	# (editor/view_config_storage.gd → view_config.json), not here.
-
 
 func _register_color(es: EditorSettings, key: String, default: Color) -> void:
 	if not es.has_setting(key):

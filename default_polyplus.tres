@@ -1,16 +1,34 @@
 [gd_resource type="Resource" script_class="PolyPlusArt" format=3 uid="uid://5pw7cnopex2h"]
 
+[ext_resource type="Script" uid="uid://bao5xu88putr4" path="res://addons/polygon_2d_plus/nodes/poly_plus_layer_border.gd" id="1_5cma8"]
 [ext_resource type="Script" uid="uid://7j65uy2qud8m" path="res://addons/polygon_2d_plus/nodes/poly_plus_art.gd" id="1_fm06u"]
 [ext_resource type="Script" uid="uid://7m66tut38xet" path="res://addons/polygon_2d_plus/nodes/poly_plus_region.gd" id="1_qux7d"]
 [ext_resource type="Script" uid="uid://bewhpykk35d2n" path="res://addons/polygon_2d_plus/nodes/poly_plus_role_def.gd" id="2_g8dou"]
 
+[sub_resource type="Resource" id="Resource_exixm"]
+script = ExtResource("1_5cma8")
+layer_name = "Polygon #2"
+
+[sub_resource type="Resource" id="Resource_5cma8"]
+script = ExtResource("1_5cma8")
+layer_name = "Polygon #1"
+width = 1.5
+
+[sub_resource type="Resource" id="Resource_6jnrb"]
+script = ExtResource("1_5cma8")
+layer_kind = 0
+layer_name = "Blender"
+color = Color(0.91015625, 0.25953674, 0.8847414, 1)
+
 [resource]
 script = ExtResource("1_fm06u")
-polygon = PackedVector2Array(9, 52, 55, 46, 51, 80, 41, 65, 15, 110, 47, 4, 3, 41, 30.712814, 41, 24.856407, 105, 55.712406, 124, 20.144001, 120, 27, 60, 15.00144, 13.99839, 28.841812, 19.42392, 119, 52, 73, 46, 91, 88, 72, 84, 113, 110, 81, 4, 104, 42, 76.287186, 42, 82.14359, 106, 72.2876, 124, 107.856, 120, 101, 60, 112.99856, 13.99839, 99.15819, 19.42392)
-vertex_colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.55859375, 0.11128235, 0.11128235, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.55859375, 0.11128235, 0.11128235, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+polygon = PackedVector2Array(9, 46, 55, 40, 51, 74, 41, 59, 15, 104, 47, 4, 30, 37, 57.712814, 37, 51.856407, 101, 62, 121, 42.144, 109, 27, 54, 15.00144, 13.99839, 28.841812, 19.42392, 64, 73, 58.143593, 97, 64, 97, 64, 73, 64, 97, 119, 46, 73, 40, 77, 74, 87, 59, 113, 104, 81, 4, 98, 37, 70.287186, 37, 76.14359, 101, 66, 121, 85.856, 109, 101, 54, 112.99856, 13.99839, 99.15819, 19.42392, 69.85641, 97)
+vertex_colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.55859375, 0.11128235, 0.11128235, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.55859375, 0.11128235, 0.11128235, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)
 uv = PackedVector2Array()
-blender_layer = Array[PackedInt32Array]([PackedInt32Array(5, 13, 7), PackedInt32Array(21, 27, 19), PackedInt32Array(12, 6, 7), PackedInt32Array(21, 20, 26), PackedInt32Array(13, 12, 7), PackedInt32Array(21, 26, 27)])
-blender_layer_groups = PackedInt32Array(0, 0, 0, 0, 0, 0)
-polygon_layers = Array[PackedInt32Array]([PackedInt32Array(0, 11, 1, 3, 2, 4), PackedInt32Array(18, 16, 17, 15, 25, 14), PackedInt32Array(8, 9, 10), PackedInt32Array(24, 23, 22)])
+blender_layer = Array[PackedInt32Array]([PackedInt32Array(5, 13, 7), PackedInt32Array(26, 32, 24), PackedInt32Array(12, 6, 7), PackedInt32Array(26, 25, 31), PackedInt32Array(13, 12, 7), PackedInt32Array(26, 31, 32), PackedInt32Array(14, 15, 16), PackedInt32Array(16, 33, 14)])
+blender_layer_groups = PackedInt32Array(0, 0, 0, 0, 0, 0, 0, 0)
+polygon_layers = Array[PackedInt32Array]([PackedInt32Array(0, 11, 1, 3, 2, 4), PackedInt32Array(23, 21, 22, 20, 30, 19), PackedInt32Array(8, 9, 10), PackedInt32Array(29, 28, 27)])
+layer_borders = Array[ExtResource("1_5cma8")]([SubResource("Resource_exixm"), SubResource("Resource_5cma8"), SubResource("Resource_6jnrb")])
+mirror_enabled = true
 locked_verts = PackedInt32Array()
 vertex_pairs = PackedInt32Array(6, 7, 7, 8)

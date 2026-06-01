@@ -46,9 +46,9 @@ const HINT_ACTIVE_LAYER := &"active_layer"
 # omit hidden layers and the LAYERS panel updates its eye buttons. Visibility
 # is session state, never persisted and never undone.
 const HINT_LAYER_VISIBILITY := &"layer_visibility"
-# The global "show layer borders" flag or a per-layer border flag changed.
-# Canvas redraws the outline rings; the toolbar Borders chip + LAYERS panel
-# refresh. Session state, never persisted / undone.
+# A per-layer external border (PolyPlusLayerBorder) was edited. The canvas
+# redraws its filled border preview. (The border data itself lives on the art and
+# is persisted; this hint is just the live-redraw nudge.)
 const HINT_LAYER_BORDERS := &"layer_borders"
 # Poly-mode "insert vertex on edge hover" toggle changed. The canvas
 # subscribes to refresh the ghost-vertex preview state.
@@ -174,11 +174,10 @@ var active_layer_index: int = ACTIVE_LAYER_BLENDER
 # Polygon flat index); presence means "hidden". Never persisted, never
 # part of any undo step — purely a viewing aid.
 var hidden_layers: Dictionary = {}
-# Global toggle for the per-layer colored outline rings (borders). Session-only.
-var show_layer_borders: bool = true
-# Per-layer border hide set, keyed by canonical layer index (same encoding as
-# hidden_layers); presence means "this layer's border is hidden". Session-only.
-var hidden_layer_borders: Dictionary = {}
+# Editor-only debug overlay: layers whose border TRIANGLE EDGES are drawn on the
+# canvas (wireframe). Keyed by "kind|name" (same binding the border style uses).
+# Session-only — never persisted; purely a viewing aid.
+var show_border_tris: Dictionary = {}
 # Derived from `active_layer_index`. Kept around so existing consumers
 # (canvas_view / main_screen / geometry_ops / preview_tools) that test
 # `is_triangle_bag()` keep working until later stages move them to layer
@@ -336,8 +335,7 @@ func set_resource(art: Resource) -> void:
 	# persisted on the art.
 	active_layer_index = ACTIVE_LAYER_BLENDER
 	hidden_layers.clear()
-	hidden_layer_borders.clear()
-	show_layer_borders = true
+	show_border_tris.clear()
 	layer_kind = _derive_layer_kind_from_resource()
 	blender_group = _derive_blender_group_from_resource()
 	_refresh_triangle_bag_from_active_layer()
@@ -771,6 +769,21 @@ func is_layer_hidden(layer_index: int) -> bool:
 	return hidden_layers.has(layer_index)
 
 
+# Editor-only: whether a layer's border triangle edges are drawn (debug wireframe).
+# Keyed by (kind, name) — the same binding the border style uses.
+func is_border_tris_shown(kind: int, name: String) -> bool:
+	return show_border_tris.has("%d|%s" % [kind, name])
+
+
+func set_border_tris_shown(kind: int, name: String, on: bool) -> void:
+	var key := "%d|%s" % [kind, name]
+	if on:
+		show_border_tris[key] = true
+	elif show_border_tris.has(key):
+		show_border_tris.erase(key)
+	state_changed.emit(HINT_LAYER_BORDERS)
+
+
 # True when the flat `polygons` entry `entry_idx` belongs to a hidden layer.
 func is_entry_hidden(entry_idx: int) -> bool:
 	if hidden_layers.is_empty():
@@ -808,29 +821,6 @@ func toggle_layer_visible(layer_index: int) -> void:
 		if active_layer_index == layer_index:
 			_switch_active_to_first_visible(layer_index)
 	state_changed.emit(HINT_LAYER_VISIBILITY)
-
-
-# ---- Layer borders (outline rings; editor-only) -------------------------
-
-func set_show_layer_borders(enabled: bool) -> void:
-	if show_layer_borders == enabled:
-		return
-	show_layer_borders = enabled
-	state_changed.emit(HINT_LAYER_BORDERS)
-
-
-func is_layer_border_hidden(layer_index: int) -> bool:
-	return hidden_layer_borders.has(layer_index)
-
-
-# Flip a single layer's border (outline ring) visibility. Independent of the
-# whole-layer eye toggle and of the global show_layer_borders flag.
-func toggle_layer_border(layer_index: int) -> void:
-	if hidden_layer_borders.has(layer_index):
-		hidden_layer_borders.erase(layer_index)
-	else:
-		hidden_layer_borders[layer_index] = true
-	state_changed.emit(HINT_LAYER_BORDERS)
 
 
 # Flat [a0,b0,a1,b1,…] of the perimeter (boundary) edges of a Blender layer

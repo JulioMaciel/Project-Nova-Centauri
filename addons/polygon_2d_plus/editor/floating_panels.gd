@@ -5,6 +5,7 @@ const EditSession := preload("res://addons/polygon_2d_plus/editor/edit_session.g
 const PolyRegion := preload("res://addons/polygon_2d_plus/nodes/poly_plus_region.gd")
 const PolyRole := preload("res://addons/polygon_2d_plus/nodes/poly_plus_role_def.gd")
 const PolyRule := preload("res://addons/polygon_2d_plus/nodes/poly_plus_color_rule.gd")
+const PolyBorder := preload("res://addons/polygon_2d_plus/nodes/poly_plus_layer_border.gd")
 
 const MODE_VERTEX := 0
 const MODE_EDGE := 1
@@ -307,6 +308,53 @@ func _build_region_section(art: Resource) -> void:
 		elif role != null:
 			regions_inspector.add_child(_muted_label("eye part · baked colour (set via the layer's vertices)"))
 
+	# External border — Polygon and Blender layers.
+	_build_border_section(art, ctx)
+
+
+# BORDER: per-layer external stroke (enabled / width / colour). The width + colour
+# bake into the render mesh and preview filled in the canvas; see PolyLayerBorder.
+func _build_border_section(art: Resource, ctx: Dictionary) -> void:
+	regions_inspector.add_child(_heading("LAYER BORDER"))
+	var b = art.find_layer_border(int(ctx.kind), String(ctx.name))
+	var enabled: bool = b != null and b.enabled
+	var width: float = b.width if b != null else 2.0
+	var color: Color = b.color if b != null else Color.BLACK
+
+	var on := CheckBox.new()
+	on.text = "Enabled"
+	on.button_pressed = enabled
+	on.tooltip_text = "Draw a crisp mitered border outside this layer's outline"
+	on.toggled.connect(_on_layer_border_enabled.bind(ctx))
+	regions_inspector.add_child(on)
+
+	var w := SpinBox.new()
+	w.min_value = 0.0
+	w.max_value = 64.0
+	w.step = 0.5
+	w.value = width
+	w.editable = enabled
+	w.tooltip_text = "Border thickness in art units"
+	w.value_changed.connect(_on_layer_border_width.bind(ctx))
+	regions_inspector.add_child(_labeled("Width", w))
+
+	var cp := ColorPickerButton.new()
+	cp.custom_minimum_size = Vector2(40, 26)
+	cp.color = color
+	cp.disabled = not enabled
+	cp.color_changed.connect(_on_layer_border_color.bind(ctx))
+	cp.popup_closed.connect(_on_region_persist_only)
+	regions_inspector.add_child(_labeled("Colour", cp))
+
+	# Editor-only debug overlay: outline the border's generated triangles.
+	if enabled:
+		var tris := CheckBox.new()
+		tris.text = "Show triangles (editor)"
+		tris.button_pressed = _session.is_border_tris_shown(int(ctx.kind), String(ctx.name))
+		tris.tooltip_text = "Draw the border's triangle edges on the canvas (editor only — not rendered)"
+		tris.toggled.connect(_on_layer_border_show_tris.bind(ctx))
+		regions_inspector.add_child(tris)
+
 
 func _build_rule_editor(role_name: String) -> void:
 	var rule = _role_rule(role_name)
@@ -460,6 +508,29 @@ func _on_rule_color_changed(c: Color, role_name: String, slot: String, index: in
 			rule.hsv_min = Vector3(c.h, c.s, c.v)
 		"hsv_max":
 			rule.hsv_max = Vector3(c.h, c.s, c.v)
+
+
+func _on_layer_border_enabled(pressed: bool, ctx: Dictionary) -> void:
+	_session.edited_resource.ensure_layer_border(int(ctx.kind), String(ctx.name)).enabled = pressed
+	_session.state_changed.emit(EditSession.HINT_LAYER_BORDERS)   # live canvas redraw
+	_persist(true)   # refresh: greys/un-greys the width + colour controls
+
+
+func _on_layer_border_width(value: float, ctx: Dictionary) -> void:
+	_session.edited_resource.ensure_layer_border(int(ctx.kind), String(ctx.name)).width = value
+	_session.state_changed.emit(EditSession.HINT_LAYER_BORDERS)
+	_persist(false)
+
+
+func _on_layer_border_color(c: Color, ctx: Dictionary) -> void:
+	# Live-edit in memory; persist once on popup close (mirrors the rule pickers).
+	_session.edited_resource.ensure_layer_border(int(ctx.kind), String(ctx.name)).color = c
+	_session.state_changed.emit(EditSession.HINT_LAYER_BORDERS)
+
+
+func _on_layer_border_show_tris(pressed: bool, ctx: Dictionary) -> void:
+	# Editor-only debug overlay — session state, not persisted to the art.
+	_session.set_border_tris_shown(int(ctx.kind), String(ctx.name), pressed)
 
 
 func _on_region_persist_only() -> void:
@@ -801,23 +872,6 @@ func _make_layer_row(layer_index: int, title: String, detail: String, poly_posit
 		eye.text = "o" if not hidden else "-"
 	eye.pressed.connect(Callable(_host, "_on_layer_visibility_toggled").bind(layer_index))
 	row.add_child(eye)
-
-	# Border (outline ring) toggle — independent of the eye and the global
-	# Borders chip.
-	var border_hidden: bool = _session != null and _session.is_layer_border_hidden(layer_index)
-	var border_btn := Button.new()
-	border_btn.flat = true
-	border_btn.toggle_mode = true
-	border_btn.custom_minimum_size = Vector2(26, 46)
-	border_btn.tooltip_text = "Hide this layer's border" if not border_hidden else "Show this layer's border"
-	border_btn.set_pressed_no_signal(not border_hidden)
-	var border_icon := "CanvasItem" if not border_hidden else "GuiVisibilityHidden"
-	if theme and theme.has_icon(border_icon, "EditorIcons"):
-		border_btn.icon = theme.get_icon(border_icon, "EditorIcons")
-	else:
-		border_btn.text = "▢" if not border_hidden else "-"
-	border_btn.pressed.connect(Callable(_host, "_on_layer_border_toggled").bind(layer_index))
-	row.add_child(border_btn)
 
 	var btn := Button.new()
 	btn.toggle_mode = true

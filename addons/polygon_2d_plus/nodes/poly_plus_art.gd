@@ -41,6 +41,11 @@ class_name PolyPlusArt extends Resource
 # they survive reorder/delete. See `poly_plus_region.gd`.
 @export var regions: Array[PolyPlusRegion] = []
 
+# Per-layer EXTERNAL borders (crisp mitered outward stroke; width + colour per
+# layer). Bound to layers by NAME like `regions` so they survive reorder/delete.
+# Polygon and Blender layers. See `poly_plus_layer_border.gd`.
+@export var layer_borders: Array[PolyPlusLayerBorder] = []
+
 
 # Backward-compat shim: pre-rename `.tres` files serialized these arrays as
 # `tri_layer` / `poly_layers`. Route those names to the new fields on load.
@@ -192,6 +197,59 @@ func prune_orphan_regions() -> void:
 		elif r.layer_name in polygon_layer_names:
 			kept.append(r)
 	regions = kept
+
+
+# ---- Layer borders (per-layer external stroke; bound to a layer by name).
+
+# The border style for (kind, layer_name), or null if the layer has none.
+func find_layer_border(layer_kind: int, layer_name: String) -> PolyPlusLayerBorder:
+	for b in layer_borders:
+		if b != null and b.layer_kind == layer_kind and b.layer_name == layer_name:
+			return b
+	return null
+
+
+# Find-or-create the border style for a layer so the editor can edit it.
+func ensure_layer_border(layer_kind: int, layer_name: String) -> PolyPlusLayerBorder:
+	var existing := find_layer_border(layer_kind, layer_name)
+	if existing != null:
+		return existing
+	var b := PolyPlusLayerBorder.new()
+	b.layer_kind = layer_kind
+	b.layer_name = layer_name
+	layer_borders.append(b)
+	return b
+
+
+# Set the active layer's border properties (creates the style if needed).
+func set_layer_border(layer_kind: int, layer_name: String, enabled: bool, width: float, color: Color) -> void:
+	var b := ensure_layer_border(layer_kind, layer_name)
+	b.enabled = enabled
+	b.width = width
+	b.color = color
+
+
+# Keep border bindings valid when a layer is renamed (editor calls this from its
+# rename hook, alongside `rename_region_layer`).
+func rename_layer_border_layer(layer_kind: int, old_name: String, new_name: String) -> void:
+	for b in layer_borders:
+		if b != null and b.layer_kind == layer_kind and b.layer_name == old_name:
+			b.layer_name = new_name
+
+
+# Drop any border whose target layer no longer exists (called after layer delete,
+# alongside `prune_orphan_regions`).
+func prune_orphan_layer_borders() -> void:
+	var kept: Array[PolyPlusLayerBorder] = []
+	for b in layer_borders:
+		if b == null:
+			continue
+		if b.layer_kind == PolyPlusRegion.LAYER_KIND_BLENDER:
+			if b.layer_name in blender_layer_names:
+				kept.append(b)
+		elif b.layer_name in polygon_layer_names:
+			kept.append(b)
+	layer_borders = kept
 
 
 # True iff `vertex_idx` is referenced by any layer's entry. Used by the

@@ -6,8 +6,8 @@ extends RefCounted
 # editor sessions but never touch the PolyPlusArt .tres. Stored as a single
 # JSON map keyed by resource path:
 #   { "<resource_path>": { png_path, rect:[x,y,w,h], opacity, visible }, ... }
-# Mirrors the static read/write pattern in view_config_storage.gd /
-# palette_storage.gd. Lives in user:// since it's per-user workflow state.
+# Mirrors the static read/write pattern in palette_storage.gd. Lives in user://
+# since it's per-user workflow state.
 
 const STORE_PATH := "user://polygon_2d_plus_references.json"
 

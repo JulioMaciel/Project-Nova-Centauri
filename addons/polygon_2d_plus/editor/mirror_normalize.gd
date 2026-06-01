@@ -328,8 +328,11 @@ static func _infer_kind(entry: PackedInt32Array) -> int:
 #   • left vertices can't cross into the right half;
 #   • right vertices can't cross into the left half (defensive — they
 #     shouldn't be editable in the first place).
+# `inset` widens the keep-out band on each side by that many world units, so a
+# bordered layer's outward stroke (which extends `inset` past the geometry) also
+# stays on its own half instead of bleeding across the mirror seam.
 static func clamp_to_authoritative_side(orig: Vector2, cand: Vector2,
-		axis_x: float) -> Vector2:
+		axis_x: float, inset: float = 0.0) -> Vector2:
 	var orig_side: int = side_of(orig.x, axis_x)
 	if orig_side == 0:
 		# On-axis vert dragged off the axis: route to the LEFT (authoritative)
@@ -342,9 +345,9 @@ static func clamp_to_authoritative_side(orig: Vector2, cand: Vector2,
 			return Vector2(2.0 * axis_x - cand.x, cand.y)
 		return cand
 	if orig_side < 0:
-		if cand.x > axis_x - EPS:
-			return Vector2(axis_x - EPS, cand.y)
+		if cand.x > axis_x - EPS - inset:
+			return Vector2(axis_x - EPS - inset, cand.y)
 	else:
-		if cand.x < axis_x + EPS:
-			return Vector2(axis_x + EPS, cand.y)
+		if cand.x < axis_x + EPS + inset:
+			return Vector2(axis_x + EPS + inset, cand.y)
 	return cand

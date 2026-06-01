@@ -14,7 +14,6 @@ var active_layer_label: Label = null
 var mirror_mode_button: Button = null
 var test_seamless_button: Button = null
 var inner_edges_button: Button = null
-var layer_borders_button: Button = null
 var snap_menu: MenuButton = null
 var frame_menu: MenuButton = null
 var settings_button: Button = null
@@ -94,11 +93,6 @@ func _build_top_utility_bar() -> void:
 	inner_edges_button.toggle_mode = true
 	inner_edges_button.toggled.connect(Callable(_host, "_on_inner_edges_toggled"))
 	_toolbar.add_child(inner_edges_button)
-
-	layer_borders_button = _make_chip_button("Borders", "Show each layer's colored outline ring / perimeter on the canvas (Alt+3)", ACCENT_BLUE)
-	layer_borders_button.toggle_mode = true
-	layer_borders_button.toggled.connect(Callable(_host, "_on_layer_borders_toggled"))
-	_toolbar.add_child(layer_borders_button)
 
 	_toolbar.add_child(VSeparator.new())
 
