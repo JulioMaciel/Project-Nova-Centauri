@@ -318,8 +318,9 @@ shortcuts, default values, and exact numbers.
   each edge is offset outward into a quad (2 tris) and each convex corner
   closed by 2 triangles at the miter apex; Blender layers derive their
   silhouette from the group's boundary edges stitched into loops. Borders
-  are **mirror-aware** — both halves show, and each loop is clipped to its
-  own side of the mirror axis so a stroke can't bleed across the seam. The
+  are **mirror-aware** — both halves show, and the part of a one-sided loop's
+  stroke that overhangs the axis is **cut away** along a clean vertical line
+  (a proper half-plane clip; the kept side keeps its exact shape, not squashed). The
   border data (`PolyPlusLayerBorder`, bound to a layer by name) is
   **serialized on the art**; a per-layer *Show triangles (editor)* checkbox
   draws the border's triangle edges as a session-only wireframe.

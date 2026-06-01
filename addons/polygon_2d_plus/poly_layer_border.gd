@@ -33,9 +33,11 @@ const AXIS_EPS := 0.5
 # Border geometry for ONE closed loop (indices into `polygon`).
 # Returns { verts:PackedVector2Array, colors:PackedColorArray,
 #           uvs:PackedVector2Array, indices:PackedInt32Array }.
-# `mirror_axis` (finite → enabled): clip the border to the loop's own side of the
-# axis so a layer sitting on / near the mirror seam can't bleed its stroke across
-# it. A loop that legitimately spans the axis (self-mirror geometry) is left alone.
+# `mirror_axis` (finite → Mirror Mode on): the part of the stroke that overhangs
+# the axis is CUT AWAY along a clean vertical line (proper half-plane clip), so a
+# one-sided loop's border ends flush at the seam instead of poking across. The
+# kept side keeps its exact mitered shape (no squash); a loop that legitimately
+# spans the axis (self-mirror geometry) is left whole.
 static func build_loop_border(polygon: PackedVector2Array, loop: PackedInt32Array,
 		width: float, color: Color, mirror_axis: float = NAN) -> Dictionary:
 	var out := _empty()
@@ -107,16 +109,17 @@ static func build_loop_border(polygon: PackedVector2Array, loop: PackedInt32Arra
 			_push_tri(out, p, m, a_next, color)
 
 	if not is_nan(mirror_axis):
-		_clip_to_axis(out, pts, mirror_axis)
+		out = _clip_one_sided(out, pts, mirror_axis)
 	return out
 
 
-# Clamp every border vertex to the loop's own side of the mirror axis. The loop's
-# side is decided from its source points: strictly-left → no x past the axis;
-# strictly-right → no x before it; a loop spanning the axis is left untouched
-# (it's legitimate self-mirror geometry). Squashed (zero-area) triangles at the
-# seam simply rasterize to nothing.
-static func _clip_to_axis(out: Dictionary, pts: PackedVector2Array, axis: float) -> void:
+# Cut away the part of the border that overhangs the mirror axis, keeping the
+# loop's own side. The side is decided from the source points (strictly-left →
+# keep x ≤ axis; strictly-right → keep x ≥ axis; a loop spanning the axis is kept
+# whole). Each border triangle is clipped against the vertical half-plane
+# (Sutherland-Hodgman) and the kept polygon fan-triangulated — the retained part
+# is exact (no distortion), the cut is a clean vertical edge on the axis.
+static func _clip_one_sided(geo: Dictionary, pts: PackedVector2Array, axis: float) -> Dictionary:
 	var has_left := false
 	var has_right := false
 	for p in pts:
@@ -125,14 +128,40 @@ static func _clip_to_axis(out: Dictionary, pts: PackedVector2Array, axis: float)
 		elif p.x > axis + AXIS_EPS:
 			has_right = true
 	if has_left == has_right:
-		return   # spans the axis (or empty) → don't clip
-	var verts: PackedVector2Array = out.verts
-	for i in verts.size():
-		if has_left and verts[i].x > axis:
-			verts[i] = Vector2(axis, verts[i].y)
-		elif has_right and verts[i].x < axis:
-			verts[i] = Vector2(axis, verts[i].y)
-	out.verts = verts
+		return geo   # spans the axis (or empty) → keep the whole border
+	var keep_left := has_left
+	var verts: PackedVector2Array = geo.verts
+	var cols: PackedColorArray = geo.colors
+	var out := _empty()
+	var i := 0
+	while i + 3 <= verts.size():
+		var col: Color = cols[i] if i < cols.size() else Color.BLACK
+		var poly := _clip_tri_halfplane(verts[i], verts[i + 1], verts[i + 2], axis, keep_left)
+		var j := 1
+		while j + 1 < poly.size():
+			_push_tri(out, poly[0], poly[j], poly[j + 1], col)
+			j += 1
+		i += 3
+	return out
+
+
+# Clip a triangle to the vertical half-plane (x ≤ axis if keep_left else x ≥ axis).
+# Returns the kept polygon's vertices in order (0..4 points); empty if fully cut.
+static func _clip_tri_halfplane(a: Vector2, b: Vector2, c: Vector2, axis: float, keep_left: bool) -> Array:
+	var poly := [a, b, c]
+	var out: Array = []
+	for k in 3:
+		var cur: Vector2 = poly[k]
+		var nxt: Vector2 = poly[(k + 1) % 3]
+		var cur_in: bool = (cur.x <= axis) if keep_left else (cur.x >= axis)
+		var nxt_in: bool = (nxt.x <= axis) if keep_left else (nxt.x >= axis)
+		if cur_in:
+			out.append(cur)
+		if cur_in != nxt_in:
+			var dx: float = nxt.x - cur.x
+			var t: float = (axis - cur.x) / dx if absf(dx) > _EPS else 0.0
+			out.append(Vector2(axis, cur.y + t * (nxt.y - cur.y)))
+	return out
 
 
 # Ordered boundary loops of a Blender triangle group. `triangles` is an Array of

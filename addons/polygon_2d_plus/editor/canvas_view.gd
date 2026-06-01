@@ -1207,13 +1207,6 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 			delta_world, indices, _drag_move.original_pts,
 			counterparts, mirror_on, axis_x, float(_session.frame_size))
 	var mirror_delta := Vector2(-delta_world.x, delta_world.y)
-	# In Layer mode, keep each moving layer's external border on its own half too
-	# (the border extends past the geometry by its width), so it can't bleed across
-	# the mirror seam. Other modes move individual verts, where the border isn't a
-	# rigid whole-layer offset, so no inset.
-	var border_inset: float = 0.0
-	if mirror_on and _session.edit_mode == MODE_LAYER:
-		border_inset = _max_selected_border_width()
 	for i in sorted:
 		if processed.has(i):
 			continue
@@ -1221,7 +1214,7 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 		# Mirror Mode: pin on-axis verts to the axis; block left↔right crossing.
 		if mirror_on:
 			placed = MirrorNormalize.clamp_to_authoritative_side(
-					_drag_move.original_pts[i], placed, axis_x, border_inset)
+					_drag_move.original_pts[i], placed, axis_x)
 		new_pts[i] = placed
 		processed[i] = true
 		var m: int = int(counterparts.get(i, -1))
@@ -1244,28 +1237,6 @@ func _apply_drag_move(screen_pos: Vector2) -> void:
 	if mirror_on:
 		_apply_mirror_topology_preview(new_pts, counterparts, axis_x)
 	queue_redraw()
-
-
-# Largest enabled external-border width among the layers currently selected /
-# being moved (Layer mode). Used to inset the Mirror keep-out band so a bordered
-# layer's stroke can't cross the mirror seam. Canonical layer index encoding:
-# >= 0 is a Polygon entry index, < 0 is a Blender group (-index - 1).
-func _max_selected_border_width() -> float:
-	var art: Resource = _session.edited_resource
-	if art == null:
-		return 0.0
-	var w := 0.0
-	for li in _session.selected_layers:
-		var style: PolyPlusLayerBorder
-		if li < 0:
-			style = art.find_layer_border(PolyPlusRegion.LAYER_KIND_BLENDER,
-				_session.blender_layer_name(-li - 1))
-		else:
-			style = art.find_layer_border(PolyPlusRegion.LAYER_KIND_POLYGON,
-				_session.polygon_layer_name(li))
-		if style != null and style.enabled:
-			w = maxf(w, style.width)
-	return w
 
 
 func _apply_mirror_topology_preview(new_pts: PackedVector2Array,
