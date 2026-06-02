@@ -17,6 +17,7 @@ var texture: Texture2D = null
 var rect: Rect2 = Rect2()          # world-space placement
 var opacity: float = DEFAULT_OPACITY
 var visible: bool = true
+var draw_in_front: bool = false
 var png_path: String = ""
 
 
@@ -60,6 +61,14 @@ func fit_to_frame(frame_size: int) -> void:
 	rect = Rect2((f - w) * 0.5, (f - h) * 0.5, w, h)
 
 
+func set_size(new_size: Vector2) -> void:
+	if new_size.x < MIN_SIZE or new_size.y < MIN_SIZE:
+		return
+	var center := rect.get_center()
+	rect.size = new_size
+	rect.position = center - rect.size * 0.5
+
+
 func move(world_delta: Vector2) -> void:
 	rect.position += world_delta
 
@@ -85,6 +94,7 @@ func to_dict() -> Dictionary:
 		"rect": [rect.position.x, rect.position.y, rect.size.x, rect.size.y],
 		"opacity": opacity,
 		"visible": visible,
+		"draw_in_front": draw_in_front,
 	}
 
 
@@ -95,6 +105,7 @@ func apply_dict(d: Dictionary) -> void:
 		rect = Rect2(float(r[0]), float(r[1]), float(r[2]), float(r[3]))
 	opacity = float(d.get("opacity", DEFAULT_OPACITY))
 	visible = bool(d.get("visible", true))
+	draw_in_front = bool(d.get("draw_in_front", false))
 	_reload_texture()
 
 

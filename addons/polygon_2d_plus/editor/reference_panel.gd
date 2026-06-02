@@ -15,9 +15,11 @@ const ACCENT_RED  := Color(0.89, 0.32, 0.32)
 const TEXT_DIM    := Color(0.56, 0.56, 0.60)
 const TEXT_BRIGHT := Color(0.80, 0.80, 0.82)
 
-# Panel width matches the right island (276px wide, 16px margin on each side).
+# Panel sits to the left of the right island.
+# Right island: 276 px wide, 16 px right margin → 292 px from canvas edge.
+# Add an 8 px gap so the reference panel doesn't touch the right island.
 const PANEL_WIDTH  := 276.0
-const PANEL_MARGIN := 16.0
+const PANEL_MARGIN := 48.0   # 292 (right island total) + 8 gap
 const PANEL_BOTTOM := -20.0
 const THUMBNAIL_H  := 80.0
 
@@ -29,13 +31,17 @@ var _no_ref_label: Label = null
 var _opacity_slider: HSlider = null
 var _visible_btn: Button = null
 var _adjust_btn: Button = null
+var _draw_front_btn: Button = null
 var _fit_btn: Button = null
 var _paste_btn: Button = null
 var _clear_btn: Button = null
+var _scale_w_spin: SpinBox = null
+var _scale_h_spin: SpinBox = null
 
 var _session: RefCounted = null
 var _minimized: bool = false
 var _slider_updating: bool = false   # re-entrancy guard for slider signal
+var _spin_updating: bool = false     # re-entrancy guard for spinbox signals
 
 
 # Build the panel and add it to canvas_stack. Call bind() separately when the
@@ -92,6 +98,18 @@ func refresh() -> void:
 		_opacity_slider.value = ref.opacity if has_image else 0.5
 		_slider_updating = false
 
+	# Size spinboxes.
+	if _scale_w_spin != null:
+		_spin_updating = true
+		_scale_w_spin.value = ref.rect.size.x if has_image else 0.0
+		_scale_w_spin.editable = has_image
+		_spin_updating = false
+	if _scale_h_spin != null:
+		_spin_updating = true
+		_scale_h_spin.value = ref.rect.size.y if has_image else 0.0
+		_scale_h_spin.editable = has_image
+		_spin_updating = false
+
 	# Toggle buttons.
 	if _visible_btn != null:
 		_visible_btn.set_pressed_no_signal(has_image and ref.visible)
@@ -99,6 +117,9 @@ func refresh() -> void:
 	if _adjust_btn != null:
 		_adjust_btn.set_pressed_no_signal(has_image and _session.reference_adjust_mode)
 		_adjust_btn.disabled = not has_image
+	if _draw_front_btn != null:
+		_draw_front_btn.set_pressed_no_signal(has_image and ref.draw_in_front)
+		_draw_front_btn.disabled = not has_image
 
 	# Action buttons that need an image.
 	for btn in [_fit_btn, _clear_btn]:
@@ -140,6 +161,7 @@ func _build_content(root: VBoxContainer) -> void:
 	_build_thumbnail(_content)
 	_content.add_child(HSeparator.new())
 	_build_opacity_row(_content)
+	_build_size_row(_content)
 	_build_toggle_row(_content)
 	_build_fit_row(_content)
 	_content.add_child(HSeparator.new())
@@ -191,6 +213,44 @@ func _build_opacity_row(parent: VBoxContainer) -> void:
 	row.add_child(_opacity_slider)
 
 
+func _build_size_row(parent: VBoxContainer) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	parent.add_child(row)
+
+	var lbl := Label.new()
+	lbl.text = "Size"
+	lbl.add_theme_color_override("font_color", TEXT_DIM)
+	lbl.custom_minimum_size.x = 52.0
+	row.add_child(lbl)
+
+	var w_lbl := Label.new()
+	w_lbl.text = "W"
+	w_lbl.add_theme_color_override("font_color", TEXT_DIM)
+	row.add_child(w_lbl)
+
+	_scale_w_spin = SpinBox.new()
+	_scale_w_spin.min_value = 1.0
+	_scale_w_spin.max_value = 9999.0
+	_scale_w_spin.step = 1.0
+	_scale_w_spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scale_w_spin.value_changed.connect(_on_scale_w_changed)
+	row.add_child(_scale_w_spin)
+
+	var h_lbl := Label.new()
+	h_lbl.text = "H"
+	h_lbl.add_theme_color_override("font_color", TEXT_DIM)
+	row.add_child(h_lbl)
+
+	_scale_h_spin = SpinBox.new()
+	_scale_h_spin.min_value = 1.0
+	_scale_h_spin.max_value = 9999.0
+	_scale_h_spin.step = 1.0
+	_scale_h_spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scale_h_spin.value_changed.connect(_on_scale_h_changed)
+	row.add_child(_scale_h_spin)
+
+
 func _build_toggle_row(parent: VBoxContainer) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
@@ -207,6 +267,12 @@ func _build_toggle_row(parent: VBoxContainer) -> void:
 	_adjust_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_adjust_btn.toggled.connect(_on_adjust_toggled)
 	row.add_child(_adjust_btn)
+
+	_draw_front_btn = _make_chip_button("In front", "Draw the reference image on top of polygon layers instead of behind them", ACCENT_BLUE)
+	_draw_front_btn.toggle_mode = true
+	_draw_front_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_draw_front_btn.toggled.connect(_on_draw_front_toggled)
+	row.add_child(_draw_front_btn)
 
 
 func _build_fit_row(parent: VBoxContainer) -> void:
@@ -266,6 +332,30 @@ func _on_adjust_toggled(pressed: bool) -> void:
 	if _session == null:
 		return
 	_session.set_reference_adjust(pressed)
+
+
+func _on_draw_front_toggled(pressed: bool) -> void:
+	if _session == null:
+		return
+	_session.set_reference_draw_in_front(pressed)
+
+
+func _on_scale_w_changed(value: float) -> void:
+	if _spin_updating or _session == null:
+		return
+	var ref = _session.ref_image
+	if ref == null or not ref.has_image():
+		return
+	_session.set_reference_size(Vector2(value, ref.rect.size.y))
+
+
+func _on_scale_h_changed(value: float) -> void:
+	if _spin_updating or _session == null:
+		return
+	var ref = _session.ref_image
+	if ref == null or not ref.has_image():
+		return
+	_session.set_reference_size(Vector2(ref.rect.size.x, value))
 
 
 func _on_fit_pressed() -> void:

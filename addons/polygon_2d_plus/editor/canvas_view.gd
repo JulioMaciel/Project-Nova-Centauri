@@ -515,9 +515,11 @@ func _draw() -> void:
 	var s := size
 	draw_rect(Rect2(Vector2.ZERO, s), BG_COLOR, true)
 
-	# Reference image sits behind the grid/frame/polygon so the user can
-	# trace over it with all the editing affordances drawn on top.
-	_draw_reference()
+	var _ref_in_front: bool = _session != null \
+		and _session.ref_image != null \
+		and _session.ref_image.draw_in_front
+	if not _ref_in_front:
+		_draw_reference()
 
 	_draw_grid()
 	_draw_axes()
@@ -535,6 +537,9 @@ func _draw() -> void:
 		_draw_edge_insert_ghost()
 	_draw_magnet_ring()
 	_draw_marquee()
+
+	if _ref_in_front:
+		_draw_reference()
 
 
 func _draw_grid() -> void:

@@ -498,6 +498,24 @@ func scale_reference(factor: float, world_pivot: Vector2) -> void:
 	state_changed.emit(HINT_REFERENCE)
 
 
+func set_reference_size(new_size: Vector2) -> void:
+	if ref_image == null or not ref_image.has_image():
+		return
+	ref_image.set_size(new_size)
+	save_reference()
+	state_changed.emit(HINT_REFERENCE)
+
+
+func set_reference_draw_in_front(value: bool) -> void:
+	if ref_image == null or not ref_image.has_image():
+		return
+	if ref_image.draw_in_front == value:
+		return
+	ref_image.draw_in_front = value
+	save_reference()
+	state_changed.emit(HINT_REFERENCE)
+
+
 # `Resource.changed` is emitted by mutator helpers after every commit so
 # subscribing PolyPlusInstance nodes can re-render. The editor itself
 # also needs to react — rebuild the cache and refresh dependent UI.
