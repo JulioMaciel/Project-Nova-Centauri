@@ -187,7 +187,7 @@ var vertex_magnet_enabled: bool = true
 # When on, drag / nudge snap the FINAL vertex position to a grid multiple
 # rather than snapping the cursor delta. Lets a vertex at (1, 1) on
 # snap=4 land at (4, 4) instead of (5, 5).
-var absolute_snap_enabled: bool = false
+var absolute_snap_enabled: bool = true
 # When on, the canvas draws ghost copies of the polygon fill in the 8
 # tiles surrounding the current frame so the user can preview tileability
 # live as they edit. Visualisation only — no resource mutation, no
@@ -529,7 +529,16 @@ func _sync_mirror_from_resource() -> void:
 		mirror_axis_x = float(frame_size) * 0.5
 		return
 	mirror_enabled = bool(edited_resource.mirror_enabled)
-	mirror_axis_x = float(edited_resource.mirror_axis_x)
+	var res_frame: float = float(edited_resource.frame_size)
+	var stored_axis: float = float(edited_resource.mirror_axis_x)
+	# A stored axis outside (0, frame_size) is a stale default (e.g. 64 on a
+	# 32-px frame). Silently correct it to center so mirror doesn't fire outside
+	# the canvas, and write it back so the resource stays consistent on next save.
+	if stored_axis <= 0.0 or stored_axis >= res_frame:
+		mirror_axis_x = res_frame * 0.5
+		edited_resource.mirror_axis_x = mirror_axis_x
+	else:
+		mirror_axis_x = stored_axis
 
 
 func _sync_frame_size_from_resource() -> void:
@@ -1209,10 +1218,16 @@ func add_polygon_layer(center_override: Vector2 = Vector2.INF,
 
 	var center: Vector2 = center_override
 	if center_override.x == INF:
-		center = Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
+		if mirror_enabled:
+			center = Vector2(mirror_axis_x * 0.5, float(frame_size) * 0.5)
+		else:
+			center = Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
 	var r: float = radius_override
 	if r < 0.0:
 		r = max(8.0, float(frame_size) * 0.16667)
+		if mirror_enabled:
+			# Cap so the rightmost vertex (center_x + r*sin60) stays left of the axis.
+			r = min(r, mirror_axis_x * 0.5 / 0.866)
 	var v0 := center + Vector2(0.0, -r)
 	var v1 := center + Vector2(r * 0.866, r * 0.5)
 	var v2 := center + Vector2(-r * 0.866, r * 0.5)
@@ -1273,10 +1288,15 @@ func add_blender_layer(center_override: Vector2 = Vector2.INF,
 
 	var center: Vector2 = center_override
 	if center_override.x == INF:
-		center = Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
+		if mirror_enabled:
+			center = Vector2(mirror_axis_x * 0.5, float(frame_size) * 0.5)
+		else:
+			center = Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
 	var r: float = radius_override
 	if r < 0.0:
 		r = max(8.0, float(frame_size) * 0.16667)
+		if mirror_enabled:
+			r = min(r, mirror_axis_x * 0.5 / 0.866)
 	var v0 := center + Vector2(0.0, -r)
 	var v1 := center + Vector2(r * 0.866, r * 0.5)
 	var v2 := center + Vector2(-r * 0.866, r * 0.5)
@@ -1430,10 +1450,11 @@ func rename_layer(layer_index: int, new_name: String) -> void:
 
 
 # Reorder a Polygon layer entry in the flat polygons array. Drops `from_flat_idx`
-# above `to_flat_idx` (target shifts down to accommodate). Both indices must
+# before `to_flat_idx` (or after it when `after` is true — the panel sets this
+# from which half of the target row the cursor was over). Both indices must
 # point to LAYER_KIND_POLYGON entries; Blender entries always render first and
 # aren't reorderable from the panel.
-func reorder_polygon_layer(from_flat_idx: int, to_flat_idx: int) -> void:
+func reorder_polygon_layer(from_flat_idx: int, to_flat_idx: int, after: bool = false) -> void:
 	if not has_target():
 		return
 	if from_flat_idx == to_flat_idx:
@@ -1446,7 +1467,13 @@ func reorder_polygon_layer(from_flat_idx: int, to_flat_idx: int) -> void:
 		return
 	if layer_kind[to_flat_idx] != LAYER_KIND_POLYGON:
 		return
-	var insert_at: int = to_flat_idx - 1 if from_flat_idx < to_flat_idx else to_flat_idx
+	# Target's index once `from` is removed (it shifts left by one if it sat
+	# after the moved entry). Dropping on the bottom half of the row (`after`)
+	# lands the layer just past the target instead of just before it — without
+	# this a single-step downward move onto the immediate neighbour resolves
+	# back to the source slot and silently does nothing.
+	var ref_after_removal: int = to_flat_idx - 1 if from_flat_idx < to_flat_idx else to_flat_idx
+	var insert_at: int = ref_after_removal + (1 if after else 0)
 	if insert_at == from_flat_idx:
 		return
 	var old_polygons: Array = current_polygons().duplicate(true)
@@ -1483,8 +1510,9 @@ func reorder_polygon_layer(from_flat_idx: int, to_flat_idx: int) -> void:
 			var new_pnames: Array[String] = old_pnames.duplicate()
 			var moved: String = new_pnames[from_pos]
 			new_pnames.remove_at(from_pos)
-			var name_at: int = (to_pos - 1) if from_pos < to_pos else to_pos
-			name_at = clampi(name_at, 0, new_pnames.size())
+			# Mirror the entry-side before/after math in polygon-position space.
+			var name_ref: int = (to_pos - 1) if from_pos < to_pos else to_pos
+			var name_at: int = clampi(name_ref + (1 if after else 0), 0, new_pnames.size())
 			new_pnames.insert(name_at, moved)
 			ur.add_do_property(edited_resource, "polygon_layer_names", new_pnames)
 			ur.add_undo_property(edited_resource, "polygon_layer_names", old_pnames)
@@ -1811,17 +1839,25 @@ func set_frame_size(size: int) -> void:
 		return
 	if edited_resource == null:
 		# No target loaded — just update session state so the next "Create new" uses it.
+		mirror_axis_x = float(clamped) * 0.5
 		_apply_frame_size(clamped)
 		return
 	var prev: int = frame_size
+	var new_axis_x: float = mirror_axis_x * (float(clamped) / float(prev))
 	var ur := undo_redo
 	ur.create_action("PolyPlus: Set Frame Size")
 	ur.add_do_property(edited_resource, "frame_size", clamped)
 	ur.add_undo_property(edited_resource, "frame_size", prev)
+	ur.add_do_property(edited_resource, "mirror_axis_x", new_axis_x)
+	ur.add_undo_property(edited_resource, "mirror_axis_x", mirror_axis_x)
+	if mirror_enabled:
+		_stage_mirror_normalize_into(ur, new_axis_x)
 	ur.add_do_method(edited_resource, "emit_changed")
 	ur.add_undo_method(edited_resource, "emit_changed")
 	ur.add_do_method(self, "_apply_frame_size", clamped)
 	ur.add_undo_method(self, "_apply_frame_size", prev)
+	ur.add_do_method(self, "_apply_mirror_state", mirror_enabled, new_axis_x)
+	ur.add_undo_method(self, "_apply_mirror_state", mirror_enabled, mirror_axis_x)
 	_pending_action_name = "PolyPlus: Set Frame Size"
 	ur.commit_action()
 

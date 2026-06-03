@@ -4,3 +4,6 @@
 
 [node name="Bench" type="Node2D" unique_id=252158337]
 script = ExtResource("1_bench")
+
+[node name="Polygon2D" type="Polygon2D" parent="." unique_id=697379470]
+polygon = PackedVector2Array(64, 48, 50.143593, 72, 77.85641, 72)

@@ -2,7 +2,7 @@
 extends RefCounted
 
 const SNAP_STEPS: Array[int] = [1, 2, 4, 8, 16]
-const FRAME_SIZES: Array[int] = [64, 128, 256]
+const FRAME_SIZES: Array[int] = [32, 64, 128, 256]
 
 const ACCENT_BLUE := Color(0.32, 0.58, 0.89)
 const ACCENT_PINK := Color(1.0, 0.37, 0.63)
@@ -15,6 +15,8 @@ var mirror_mode_button: Button = null
 var test_seamless_button: Button = null
 var inner_edges_button: Button = null
 var snap_menu: MenuButton = null
+var absolute_snap_button: Button = null
+var magnet_button: Button = null
 var frame_menu: MenuButton = null
 var settings_button: Button = null
 var debug_button: Button = null
@@ -80,6 +82,16 @@ func _build_top_utility_bar() -> void:
 	snap_menu.get_popup().id_pressed.connect(Callable(_host, "_on_snap_menu_id_pressed"))
 	_toolbar.add_child(snap_menu)
 
+	absolute_snap_button = _make_chip_button("Abs", "Snap final vertex position to the nearest grid multiple (off = snap movement delta instead)", TEXT_DIM, 56)
+	absolute_snap_button.toggle_mode = true
+	absolute_snap_button.toggled.connect(Callable(_host, "_on_absolute_snap_toggled"))
+	_toolbar.add_child(absolute_snap_button)
+
+	magnet_button = _make_chip_button("Magnet", "Snap dragged vertices onto nearby vertices outside the selection", TEXT_DIM, 72)
+	magnet_button.toggle_mode = true
+	magnet_button.toggled.connect(Callable(_host, "_on_magnet_toggled"))
+	_toolbar.add_child(magnet_button)
+
 	frame_menu = MenuButton.new()
 	frame_menu.text = "Frame 128"
 	frame_menu.tooltip_text = "Canvas frame size, in pixels"
@@ -119,11 +131,11 @@ func _make_icon_button(icon_name: String, label: String, tooltip: String) -> But
 	return btn
 
 
-func _make_chip_button(text: String, tooltip: String, accent: Color) -> Button:
+func _make_chip_button(text: String, tooltip: String, accent: Color, min_width: int = 124) -> Button:
 	var btn := Button.new()
 	btn.text = text
 	btn.tooltip_text = tooltip
-	btn.custom_minimum_size = Vector2(124, 28)
+	btn.custom_minimum_size = Vector2(min_width, 28)
 	btn.add_theme_color_override("font_color", accent)
 	# Accent-tinted pressed state so an active toggle reads clearly.
 	btn.add_theme_color_override("font_pressed_color", Color(0.92, 0.92, 0.94))

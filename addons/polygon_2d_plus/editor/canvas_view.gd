@@ -919,6 +919,11 @@ func _draw_vertices() -> void:
 		# Skip vertices that belong only to hidden layers.
 		if not visible_verts.is_empty() and not visible_verts.has(i):
 			continue
+		# Mirror Mode: the right half is a read-only reflection of the left, so
+		# its vertices can never be selected or dragged — never draw handles
+		# there (this also drops the right-half copies of any hidden layer).
+		if mirror_on and MirrorNormalize.side_of(pts[i].x, axis_x) > 0:
+			continue
 		# Hover-only mode keeps the dots out of the way until the cursor is
 		# near; selected dots stay visible so the user can see their pick.
 		if hover_only_vertices and not is_sel and not is_hov:
@@ -930,12 +935,10 @@ func _draw_vertices() -> void:
 		# select / drag a non-active vertex without first switching layer).
 		var pos_in: int = active_verts.bsearch(i)
 		var on_active: bool = pos_in < active_verts.size() and active_verts[pos_in] == i
-		# Mirror Mode: right-half verts are read-only.
-		var is_right: bool = mirror_on and MirrorNormalize.side_of(pts[i].x, axis_x) > 0
 		var color: Color
 		if is_locked:
 			color = VERTEX_LOCKED_COLOR
-		elif is_sel and not is_right:
+		elif is_sel:
 			# Selected verts highlight (blue) on any layer — cross-layer selection.
 			color = select_color
 		else:
@@ -944,13 +947,10 @@ func _draw_vertices() -> void:
 		# at full strength so the cross-layer selection reads clearly.
 		if not on_active and not is_sel:
 			color = Color(color.r, color.g, color.b, color.a * 0.35)
-		if is_right:
-			color = Color(color.r, color.g, color.b, color.a * MIRROR_READONLY_ALPHA)
-		var radius := base_radius + (2.0 if (is_sel and not is_right) else 0.0)
+		var radius := base_radius + (2.0 if is_sel else 0.0)
 		# Hover ring renders on any layer's vertex — clicking previews into
 		# a layer-switch + select, so the preview affordance is cross-layer.
-		# But not on right-half verts: they're not clickable in Mirror Mode.
-		if is_hov and not is_right:
+		if is_hov:
 			draw_circle(p, radius + 3.0, hover_color, false)
 		draw_circle(p, radius, color)
 		# Ring border marks a linked (paired) vertex.
@@ -958,8 +958,6 @@ func _draw_vertices() -> void:
 			var ring_col: Color = PAIR_RING_COLOR
 			if not on_active:
 				ring_col = Color(ring_col.r, ring_col.g, ring_col.b, ring_col.a * 0.35)
-			if is_right:
-				ring_col = Color(ring_col.r, ring_col.g, ring_col.b, ring_col.a * MIRROR_READONLY_ALPHA)
 			draw_circle(p, radius + 2.0, ring_col, false, 2.0, true)
 		if is_locked:
 			# Tiny black inset to read clearly as "locked" even against a light fill.
@@ -2019,7 +2017,7 @@ func _update_preview(screen_pos: Vector2) -> void:
 			# Stitch only ever expands the shape — when the cursor sits inside a
 			# Blender triangle (within the shape) show no preview at all; the tool
 			# is for adding triangles to the silhouette, never inside it.
-			var inside_face := _hit_tester.hit_test_face(screen_pos)
+			var inside_face := _filter_hidden_face(_hit_tester.hit_test_face(screen_pos))
 			if inside_face >= 0 and _session.face_is_blender(inside_face):
 				_preview_hit_edge = -1
 				_preview_valid = false
@@ -2038,7 +2036,7 @@ func _update_preview(screen_pos: Vector2) -> void:
 			# layer, so reject a hit that lands on a Polygon-layer triangle: the
 			# button stays armed, but hovering one shows no ghost and commits
 			# nothing (_preview_valid stays false, so _commit_preview bails).
-			var f := _hit_tester.hit_test_face(screen_pos)
+			var f := _filter_hidden_face(_hit_tester.hit_test_face(screen_pos))
 			if f >= 0 and _session.face_is_blender(f):
 				_preview_hit_face = f
 				var info: Dictionary = PreviewTools.cut_target_world(_session, f, world)
@@ -2056,7 +2054,7 @@ func _update_preview(screen_pos: Vector2) -> void:
 			# Subdivide ghost lives on the edge midpoint of whichever edge the
 			# cursor is closest to. `_preview_hit_edge` carries the index so
 			# `_commit_preview` can invoke the op without re-hit-testing.
-			_preview_hit_edge = _hit_tester.hit_test_edge(screen_pos)
+			_preview_hit_edge = _filter_hidden_edge(_hit_tester.hit_test_edge(screen_pos))
 			_preview_valid = _preview_hit_edge >= 0
 
 

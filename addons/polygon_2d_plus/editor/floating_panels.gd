@@ -2,6 +2,7 @@
 extends RefCounted
 
 const EditSession := preload("res://addons/polygon_2d_plus/editor/edit_session.gd")
+const LayerRow := preload("res://addons/polygon_2d_plus/editor/layer_row.gd")
 const PolyRegion := preload("res://addons/polygon_2d_plus/nodes/poly_plus_region.gd")
 const PolyRole := preload("res://addons/polygon_2d_plus/nodes/poly_plus_role_def.gd")
 const PolyRule := preload("res://addons/polygon_2d_plus/nodes/poly_plus_color_rule.gd")
@@ -51,7 +52,7 @@ var swatch_row: GridContainer = null
 var _host: Object = null
 var _session: RefCounted = null
 var _tools_box: VBoxContainer = null
-var _layer_button_group: ButtonGroup = null
+# Keyed by layer index → the LayerRow control, for rebuild/active styling.
 var _layer_buttons: Dictionary = {}
 var _recent_swatch_buttons: Array[Button] = []
 
@@ -674,7 +675,6 @@ func _build_right_island(canvas_stack: Control) -> void:
 	layers_list = VBoxContainer.new()
 	layers_list.add_theme_constant_override("separation", 4)
 	box.add_child(layers_list)
-	_layer_button_group = ButtonGroup.new()
 
 	# Region inspector for the active layer — its runtime role + colour rule
 	# (skin tone / hair / animated eyes). Rebuilt on every layer/selection change.
@@ -841,11 +841,22 @@ func _set_preview_button(preview_mode: int, enabled: bool, pressed: bool) -> voi
 
 
 func _make_layer_row(layer_index: int, title: String, detail: String, poly_position: int) -> Control:
-	var is_blender: bool = layer_index < 0
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
+	# The row itself is the interactive surface (select / rename / drag-reorder);
+	# the inner HBox is mouse-transparent so events reach it across the full
+	# width. Only the eye / delete Buttons keep their own input.
+	var row := LayerRow.new()
+	row.custom_minimum_size = Vector2(0, 46)
+	row.setup(layer_index, poly_position >= 0, title)
+	row.selected.connect(Callable(_host, "_on_layer_button_pressed").bind(layer_index))
+
+	var inner := HBoxContainer.new()
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.add_theme_constant_override("separation", 6)
+	inner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(inner)
 
 	var swatch := ColorRect.new()
+	swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	swatch.custom_minimum_size = Vector2(4, 46)
 	if poly_position >= 0:
 		swatch.color = EditSession.layer_outline_color(poly_position)
@@ -854,7 +865,7 @@ func _make_layer_row(layer_index: int, title: String, detail: String, poly_posit
 		var group: int = -layer_index - 1
 		var c: Color = EditSession.layer_outline_color(group)
 		swatch.color = Color.from_hsv(c.h, 0.30, 0.85, 0.9)
-	row.add_child(swatch)
+	inner.add_child(swatch)
 
 	# Visibility toggle (editor-only show/hide).
 	var hidden: bool = _session != null and _session.is_layer_hidden(layer_index)
@@ -871,40 +882,35 @@ func _make_layer_row(layer_index: int, title: String, detail: String, poly_posit
 	else:
 		eye.text = "o" if not hidden else "-"
 	eye.pressed.connect(Callable(_host, "_on_layer_visibility_toggled").bind(layer_index))
-	row.add_child(eye)
+	inner.add_child(eye)
 
-	var btn := Button.new()
-	btn.toggle_mode = true
-	btn.button_group = _layer_button_group
-	btn.text = "%s\n%s" % [title, detail]
-	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	btn.custom_minimum_size = Vector2(150, 46)
-	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_apply_toggle_highlight(btn, ACCENT_CYAN)
-	btn.pressed.connect(Callable(_host, "_on_layer_button_pressed").bind(layer_index))
-	btn.set_pressed_no_signal(_session != null and _session.active_layer_index == layer_index)
-	btn.tooltip_text = "Left click to select - double-click to rename"
-	if poly_position >= 0:
-		btn.tooltip_text = "Left click to select - double-click to rename - drag to reorder"
-		btn.set_drag_forwarding(
-			Callable(self, "_layer_get_drag_data").bind(layer_index),
-			Callable(self, "_layer_can_drop_data").bind(layer_index),
-			Callable(self, "_layer_drop_data").bind(layer_index),
-		)
-	_layer_buttons[layer_index] = btn
-	row.add_child(btn)
+	var name_label := Label.new()
+	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	name_label.text = "%s\n%s" % [title, detail]
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	name_label.custom_minimum_size = Vector2(150, 46)
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_label.add_theme_color_override("font_color", TEXT_BRIGHT)
+	inner.add_child(name_label)
 
-	# Inline rename: a hidden LineEdit swapped in on double-click of the button.
+	# Inline rename: a hidden LineEdit swapped in on double-click of the row.
 	var editor := LineEdit.new()
 	editor.text = title
 	editor.visible = false
 	editor.custom_minimum_size = Vector2(150, 46)
 	editor.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	editor.select_all_on_focus = true
-	row.add_child(editor)
-	btn.gui_input.connect(_on_layer_button_gui_input.bind(btn, editor))
-	editor.text_submitted.connect(_on_layer_rename_committed.bind(layer_index, editor, btn))
-	editor.focus_exited.connect(_on_layer_rename_canceled.bind(editor, btn))
+	inner.add_child(editor)
+	row.rename_requested.connect(_on_layer_rename_requested.bind(name_label, editor))
+	editor.text_submitted.connect(_on_layer_rename_committed.bind(layer_index, editor, name_label))
+	editor.focus_exited.connect(_on_layer_rename_canceled.bind(editor, name_label))
+
+	if poly_position >= 0:
+		row.reorder_dropped.connect(_on_layer_row_reorder_dropped.bind(layer_index))
+
+	if _session != null and _session.active_layer_index == layer_index:
+		row.set_active(true)
 
 	# Delete (every layer; the session refuses to remove the last Blender layer).
 	var del := Button.new()
@@ -912,79 +918,38 @@ func _make_layer_row(layer_index: int, title: String, detail: String, poly_posit
 	del.tooltip_text = "Delete layer"
 	del.custom_minimum_size = Vector2(28, 28)
 	del.pressed.connect(Callable(_host, "_on_layer_delete_pressed").bind(layer_index))
-	row.add_child(del)
+	inner.add_child(del)
+
+	_layer_buttons[layer_index] = row
 	return row
 
 
-func _on_layer_button_gui_input(event: InputEvent, btn: Button, editor: LineEdit) -> void:
-	if event is InputEventMouseButton and event.double_click and event.button_index == MOUSE_BUTTON_LEFT:
-		btn.visible = false
-		editor.visible = true
-		editor.grab_focus()
-		editor.call_deferred("select_all")
+func _on_layer_rename_requested(name_label: Label, editor: LineEdit) -> void:
+	name_label.visible = false
+	editor.visible = true
+	editor.grab_focus()
+	editor.call_deferred("select_all")
 
 
-func _on_layer_rename_committed(new_text: String, layer_index: int, editor: LineEdit, btn: Button) -> void:
+func _on_layer_rename_committed(new_text: String, layer_index: int, editor: LineEdit, name_label: Label) -> void:
 	editor.visible = false
-	btn.visible = true
+	name_label.visible = true
 	if _host != null:
 		_host.call("_on_layer_rename_submitted", layer_index, new_text)
 
 
-func _on_layer_rename_canceled(editor: LineEdit, btn: Button) -> void:
-	# Focus loss without submit reverts to the button (no rename).
+func _on_layer_rename_canceled(editor: LineEdit, name_label: Label) -> void:
+	# Focus loss without submit reverts to the label (no rename).
 	if editor.visible:
 		editor.visible = false
-		btn.visible = true
+		name_label.visible = true
 
 
-func _layer_get_drag_data(_at_position: Vector2, layer_index: int) -> Variant:
-	if not _layer_buttons.has(layer_index):
-		return null
-	var src: Button = _layer_buttons[layer_index]
-	var preview := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = PANEL_BG
-	sb.border_color = ACCENT_CYAN
-	sb.border_width_left = 1
-	sb.border_width_right = 1
-	sb.border_width_top = 1
-	sb.border_width_bottom = 1
-	sb.corner_radius_top_left = 3
-	sb.corner_radius_top_right = 3
-	sb.corner_radius_bottom_left = 3
-	sb.corner_radius_bottom_right = 3
-	sb.content_margin_left = 8
-	sb.content_margin_right = 8
-	sb.content_margin_top = 4
-	sb.content_margin_bottom = 4
-	preview.add_theme_stylebox_override("panel", sb)
-	var lbl := Label.new()
-	lbl.text = _session.polygon_layer_name(layer_index) if _session != null else "Polygon #%d" % layer_index
-	lbl.add_theme_color_override("font_color", TEXT_BRIGHT)
-	preview.add_child(lbl)
-	src.set_drag_preview(preview)
-	return { "type": "polyplus_layer", "from_flat_idx": layer_index }
-
-
-func _layer_can_drop_data(_at_position: Vector2, data: Variant, layer_index: int) -> bool:
-	if not (data is Dictionary):
-		return false
-	if String(data.get("type", "")) != "polyplus_layer":
-		return false
-	return int(data.get("from_flat_idx", -1)) != layer_index
-
-
-func _layer_drop_data(_at_position: Vector2, data: Variant, layer_index: int) -> void:
-	if not (data is Dictionary):
-		return
-	if String(data.get("type", "")) != "polyplus_layer":
-		return
-	var from_idx: int = int(data.get("from_flat_idx", -1))
-	if from_idx < 0 or from_idx == layer_index:
+func _on_layer_row_reorder_dropped(from_flat_idx: int, after: bool, target_layer_index: int) -> void:
+	if from_flat_idx < 0 or from_flat_idx == target_layer_index:
 		return
 	if _host != null and _host.has_method("_on_layer_reorder_requested"):
-		_host.call("_on_layer_reorder_requested", from_idx, layer_index)
+		_host.call("_on_layer_reorder_requested", from_flat_idx, target_layer_index, after)
 
 
 func _mini_action(text: String, handler: Callable, tooltip := "") -> Button:

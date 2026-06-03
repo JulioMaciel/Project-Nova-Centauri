@@ -1,0 +1,34 @@
+[gd_resource type="Resource" script_class="PolyPlusArt" format=3 uid="uid://w3u3rtdmcif"]
+
+[ext_resource type="Script" uid="uid://bao5xu88putr4" path="res://addons/polygon_2d_plus/nodes/poly_plus_layer_border.gd" id="1_8wifj"]
+[ext_resource type="Script" uid="uid://7m66tut38xet" path="res://addons/polygon_2d_plus/nodes/poly_plus_region.gd" id="2_rumb0"]
+[ext_resource type="Script" uid="uid://bewhpykk35d2n" path="res://addons/polygon_2d_plus/nodes/poly_plus_role_def.gd" id="3_iafqg"]
+[ext_resource type="Script" uid="uid://7j65uy2qud8m" path="res://addons/polygon_2d_plus/nodes/poly_plus_art.gd" id="4_ht8tm"]
+
+[sub_resource type="Resource" id="Resource_8wifj"]
+script = ExtResource("1_8wifj")
+layer_kind = 0
+layer_name = "head"
+width = 1.0
+
+[sub_resource type="Resource" id="Resource_rumb0"]
+script = ExtResource("1_8wifj")
+layer_kind = 0
+layer_name = "body"
+width = 1.0
+
+[resource]
+script = ExtResource("4_ht8tm")
+polygon = PackedVector2Array(16, 31, 10, 15, 14, 30, 11, 27, 10, 25, 9, 17, 9, 21, 12, 14, 16, 14, 15, 2, 16, 16, 14, 16, 13, 3, 12, 4, 11, 8, 11, 12, 12, 14, 16, 2, 22, 15, 18, 30, 21, 27, 22, 25, 23, 17, 23, 21, 20, 14, 17, 2, 18, 16, 19, 3, 20, 4, 21, 8, 21, 12, 20, 14)
+vertex_colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+uv = PackedVector2Array()
+blender_layer = Array[PackedInt32Array]([PackedInt32Array(1, 0, 2), PackedInt32Array(19, 0, 18), PackedInt32Array(2, 1, 3), PackedInt32Array(20, 18, 19), PackedInt32Array(1, 3, 4), PackedInt32Array(21, 20, 18), PackedInt32Array(4, 1, 5), PackedInt32Array(22, 18, 21), PackedInt32Array(5, 4, 6), PackedInt32Array(23, 21, 22), PackedInt32Array(0, 1, 7), PackedInt32Array(24, 18, 0), PackedInt32Array(7, 0, 8), PackedInt32Array(8, 0, 24), PackedInt32Array(9, 10, 11), PackedInt32Array(26, 10, 25), PackedInt32Array(11, 9, 12), PackedInt32Array(27, 25, 26), PackedInt32Array(12, 11, 13), PackedInt32Array(28, 26, 27), PackedInt32Array(11, 13, 14), PackedInt32Array(29, 28, 26), PackedInt32Array(14, 11, 15), PackedInt32Array(30, 26, 29), PackedInt32Array(11, 15, 16), PackedInt32Array(31, 30, 26), PackedInt32Array(9, 10, 17), PackedInt32Array(17, 10, 25)])
+blender_layer_groups = PackedInt32Array(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+blender_layer_names = Array[String](["body", "head"])
+layer_borders = Array[ExtResource("1_8wifj")]([SubResource("Resource_8wifj"), SubResource("Resource_rumb0")])
+frame_size = 32
+mirror_enabled = true
+mirror_axis_x = 16.0
+locked_verts = PackedInt32Array()
+vertex_pairs = PackedInt32Array()
+metadata/_custom_type_script = "uid://7j65uy2qud8m"

@@ -124,6 +124,8 @@ func _build_toolbar() -> void:
 	_mirror_mode_button = _toolbar_builder.mirror_mode_button
 	_test_seamless_button = _toolbar_builder.test_seamless_button
 	_snap_menu = _toolbar_builder.snap_menu
+	_absolute_snap_button = _toolbar_builder.absolute_snap_button
+	_magnet_button = _toolbar_builder.magnet_button
 	_frame_menu = _toolbar_builder.frame_menu
 	_settings_button = _toolbar_builder.settings_button
 	_debug_button = _toolbar_builder.debug_button
@@ -665,10 +667,10 @@ func _on_layer_delete_pressed(layer_index: int) -> void:
 		_autosave_current()
 
 
-func _on_layer_reorder_requested(from_flat_idx: int, to_flat_idx: int) -> void:
+func _on_layer_reorder_requested(from_flat_idx: int, to_flat_idx: int, after: bool = false) -> void:
 	if _session == null or not _session.has_target():
 		return
-	_session.reorder_polygon_layer(from_flat_idx, to_flat_idx)
+	_session.reorder_polygon_layer(from_flat_idx, to_flat_idx, after)
 
 
 # Called by the region inspector after it mutates the active layer's role/rule.

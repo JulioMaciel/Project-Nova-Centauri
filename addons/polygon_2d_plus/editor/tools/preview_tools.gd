@@ -78,6 +78,10 @@ static func _blender_boundary_keys(session) -> Dictionary:
 	for entry_idx in polys.size():
 		if entry_idx >= kind.size() or kind[entry_idx] != session.LAYER_KIND_BLENDER:
 			continue
+		# Hidden layers aren't part of the visible silhouette: skip them so an
+		# edge they share with a visible triangle still reads as a boundary edge.
+		if session.is_entry_hidden(entry_idx):
+			continue
 		var tri = polys[entry_idx]
 		if not (tri is PackedInt32Array) or tri.size() != 3:
 			continue
@@ -105,6 +109,9 @@ static func find_nearest_edge_world(session, world_pos: Vector2, max_world_dist:
 		# spans every layer, so filter out edges owned by Polygon outlines.
 		var entry: int = session.layer_for_edge(e)
 		if entry < 0 or entry >= kind.size() or kind[entry] != session.LAYER_KIND_BLENDER:
+			continue
+		# Hidden layers are non-interactive: never target their edges for a stitch.
+		if session.is_entry_hidden(entry):
 			continue
 		var ep: Vector2i = session.edge_endpoints(e)
 		# Exterior-only: skip interior edges shared by two Blender triangles, so
