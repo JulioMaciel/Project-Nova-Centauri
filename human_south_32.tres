@@ -1,0 +1,40 @@
+[gd_resource type="Resource" script_class="PolyPlusArt" format=3 uid="uid://w3u3rtdmcif"]
+
+[ext_resource type="Script" uid="uid://bao5xu88putr4" path="res://addons/polygon_2d_plus/nodes/poly_plus_layer_border.gd" id="1_867x6"]
+[ext_resource type="Script" uid="uid://7m66tut38xet" path="res://addons/polygon_2d_plus/nodes/poly_plus_region.gd" id="2_x2oae"]
+[ext_resource type="Script" uid="uid://bewhpykk35d2n" path="res://addons/polygon_2d_plus/nodes/poly_plus_role_def.gd" id="3_c42g6"]
+[ext_resource type="Script" uid="uid://7j65uy2qud8m" path="res://addons/polygon_2d_plus/nodes/poly_plus_art.gd" id="4_8fm6n"]
+
+[sub_resource type="Resource" id="Resource_8wifj"]
+script = ExtResource("1_867x6")
+layer_kind = 0
+layer_name = "head"
+width = 1.0
+
+[sub_resource type="Resource" id="Resource_rumb0"]
+script = ExtResource("1_867x6")
+layer_kind = 0
+layer_name = "body"
+width = 1.0
+
+[sub_resource type="Resource" id="Resource_iafqg"]
+script = ExtResource("1_867x6")
+layer_kind = 0
+layer_name = "hand"
+width = 1.0
+
+[resource]
+script = ExtResource("4_8fm6n")
+polygon = PackedVector2Array(16, 32, 10, 16, 13, 31, 11, 29, 10, 26, 9, 20, 9, 23, 13, 14, 16, 14, 14, 16, 13, 3, 12, 4, 11, 8, 11, 12, 12, 14, 15, 9, 15, 10, 13, 8, 14, 8, 14, 11, 13, 11, 12, 10, 12, 9, 15, 2, 16, 2, 16, 16, 13, 11, 15, 10, 12, 10, 14, 11, 14, 9, 13, 9, 10, 22, 11, 21, 11, 25, 12, 21, 13, 22, 13, 24, 10, 24, 12, 25, 16, 32, 22, 16, 19, 31, 21, 29, 22, 26, 23, 20, 23, 23, 19, 14, 18, 16, 19, 3, 20, 4, 21, 8, 21, 12, 20, 14, 17, 9, 17, 10, 19, 8, 18, 8, 18, 11, 19, 11, 20, 10, 20, 9, 17, 2, 19, 11, 17, 10, 20, 10, 18, 11, 18, 9, 19, 9, 22, 22, 21, 21, 21, 25, 20, 21, 19, 22, 19, 24, 22, 24, 20, 25)
+vertex_colors = PackedColorArray(1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 0.8721391, 0.67578125, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.8721391, 0.67578125, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1, 1, 0.87058824, 0.6745098, 1)
+uv = PackedVector2Array()
+blender_layer = Array[PackedInt32Array]([PackedInt32Array(1, 0, 2), PackedInt32Array(42, 0, 41), PackedInt32Array(2, 1, 3), PackedInt32Array(43, 41, 42), PackedInt32Array(1, 3, 4), PackedInt32Array(44, 43, 41), PackedInt32Array(4, 1, 5), PackedInt32Array(45, 41, 44), PackedInt32Array(5, 4, 6), PackedInt32Array(46, 44, 45), PackedInt32Array(0, 1, 7), PackedInt32Array(47, 41, 0), PackedInt32Array(7, 0, 8), PackedInt32Array(8, 0, 47), PackedInt32Array(10, 9, 11), PackedInt32Array(50, 48, 49), PackedInt32Array(9, 11, 12), PackedInt32Array(51, 50, 48), PackedInt32Array(12, 9, 13), PackedInt32Array(52, 48, 51), PackedInt32Array(9, 13, 14), PackedInt32Array(53, 52, 48), PackedInt32Array(15, 16, 17), PackedInt32Array(56, 55, 54), PackedInt32Array(17, 15, 18), PackedInt32Array(57, 54, 56), PackedInt32Array(16, 17, 19), PackedInt32Array(58, 56, 55), PackedInt32Array(17, 19, 20), PackedInt32Array(59, 58, 56), PackedInt32Array(20, 17, 21), PackedInt32Array(60, 56, 59), PackedInt32Array(17, 21, 22), PackedInt32Array(61, 60, 56), PackedInt32Array(10, 9, 23), PackedInt32Array(62, 48, 49), PackedInt32Array(9, 23, 24), PackedInt32Array(24, 62, 48), PackedInt32Array(24, 9, 25), PackedInt32Array(25, 48, 24), PackedInt32Array(26, 27, 28), PackedInt32Array(65, 64, 63), PackedInt32Array(26, 27, 29), PackedInt32Array(66, 64, 63), PackedInt32Array(27, 28, 30), PackedInt32Array(67, 65, 64), PackedInt32Array(28, 30, 31), PackedInt32Array(68, 67, 65), PackedInt32Array(32, 33, 34), PackedInt32Array(71, 70, 69), PackedInt32Array(33, 34, 35), PackedInt32Array(72, 71, 70), PackedInt32Array(34, 35, 36), PackedInt32Array(73, 72, 71), PackedInt32Array(36, 34, 37), PackedInt32Array(74, 71, 73), PackedInt32Array(34, 32, 38), PackedInt32Array(75, 69, 71), PackedInt32Array(34, 37, 39), PackedInt32Array(76, 74, 71)])
+blender_layer_groups = PackedInt32Array(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4)
+blender_layer_names = Array[String](["body", "head", "eye", "pupil_s", "hand"])
+layer_borders = Array[ExtResource("1_867x6")]([SubResource("Resource_8wifj"), SubResource("Resource_rumb0"), SubResource("Resource_iafqg")])
+frame_size = 32
+mirror_enabled = true
+mirror_axis_x = 16.0
+locked_verts = PackedInt32Array()
+vertex_pairs = PackedInt32Array()
+metadata/_custom_type_script = "uid://7j65uy2qud8m"

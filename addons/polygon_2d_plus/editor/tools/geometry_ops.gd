@@ -822,3 +822,90 @@ static func _subdivide_outline(session, pts_old, colors_old, uvs_old, default_co
 	return true
 
 
+# ---- Detach Selected Faces: duplicate only vertices shared with unselected triangles --
+# Vertices shared exclusively among the selected faces are left intact (not duplicated).
+# Operates in Face mode on the Blender (triangle bag) layer only.
+static func detach_selected_faces(session) -> bool:
+	if not session.has_target() or not session.is_triangle_bag():
+		return false
+	if session.edit_mode != session.MODE_FACE:
+		return false
+	var sel_faces: PackedInt32Array = session.selected_faces
+	if sel_faces.is_empty():
+		return false
+
+	var pts_old: PackedVector2Array = session.current_polygon()
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
+	var polys_old: Array = session.current_polygons()
+	var default_color: Color = session.current_default_color()
+
+	# Pass 1: collect polygon entry indices and all vertices used by the selection.
+	var sel_entry_set: Dictionary = {}
+	for f in sel_faces:
+		var entry_idx: int = session.layer_for_face(int(f))
+		if entry_idx >= 0:
+			sel_entry_set[entry_idx] = true
+	var sel_verts: Dictionary = {}
+	for entry_idx in sel_entry_set.keys():
+		var p: Variant = polys_old[int(entry_idx)]
+		if not (p is PackedInt32Array) or (p as PackedInt32Array).size() != 3:
+			continue
+		for v in (p as PackedInt32Array):
+			sel_verts[v] = true
+
+	# Pass 2: find which of those vertices are also referenced by non-selected entries.
+	var need_dup: Dictionary = {}
+	for i in polys_old.size():
+		if sel_entry_set.has(i):
+			continue
+		var p: Variant = polys_old[i]
+		if not (p is PackedInt32Array) or (p as PackedInt32Array).size() != 3:
+			continue
+		for v in (p as PackedInt32Array):
+			if sel_verts.has(v):
+				need_dup[v] = true
+
+	if need_dup.is_empty():
+		return false  # selection is already fully detached
+
+	# Build duplicate vertices and the old→new index map for selected faces.
+	var new_pts: PackedVector2Array = pts_old.duplicate()
+	var new_colors: PackedColorArray = colors_old.duplicate()
+	var new_uvs: PackedVector2Array = uvs_old.duplicate()
+	var dup_map: Dictionary = {}
+	for v in need_dup.keys():
+		var idx: int = v
+		dup_map[idx] = new_pts.size()
+		new_pts.push_back(pts_old[idx])
+		new_colors.push_back(colors_old[idx] if idx < colors_old.size() else default_color)
+		if uvs_old.size() > 0:
+			new_uvs.push_back(uvs_old[idx] if idx < uvs_old.size() else Vector2.ZERO)
+
+	# Rebuild polygon entries: remap boundary vertices only in selected entries.
+	var new_polys: Array = []
+	var new_groups := PackedInt32Array()
+	for i in polys_old.size():
+		var p: Variant = polys_old[i]
+		if sel_entry_set.has(i) and (p is PackedInt32Array) and (p as PackedInt32Array).size() == 3:
+			var nt := PackedInt32Array()
+			for v in (p as PackedInt32Array):
+				nt.push_back(dup_map.get(v, v))
+			new_polys.append(nt)
+		else:
+			new_polys.append(p if not (p is PackedInt32Array) else (p as PackedInt32Array).duplicate())
+		new_groups.append(session.group_of_entry(i))
+
+	var ur: EditorUndoRedoManager = session.undo_redo
+	var action_name := "PolyPlus: Rip Faces"
+	ur.create_action(action_name)
+	session.stage_polygon_change(ur, new_pts, pts_old)
+	session.stage_vertex_colors_change(ur, new_colors, colors_old)
+	if uvs_old.size() > 0:
+		session.stage_uv_change(ur, new_uvs, uvs_old)
+	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind, false, new_groups)
+	ur.commit_action()
+	session.notify_polygon_mutated(action_name)
+	return true
+
+

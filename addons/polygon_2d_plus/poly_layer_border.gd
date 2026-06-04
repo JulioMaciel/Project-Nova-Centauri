@@ -235,6 +235,52 @@ static func stitch_segments(segments: PackedInt32Array) -> Array:
 # set (fresh verts; ARRAY_COLOR carries the per-layer border colour). Handles
 # Polygon and Blender layers, and Mirror Mode (the baked right-half entries are
 # bordered from their own outlines; Blender groups span both halves at once).
+# Border geometry for a single named layer. Used by PolyArtToMesh to interleave
+# each layer's border with its fill in Z order instead of one combined mesh.
+static func build_single_layer_border(art: Resource, layer_kind: int, layer_name: String) -> Dictionary:
+	var out := _empty()
+	if art == null:
+		return out
+	var style = art.find_layer_border(layer_kind, layer_name)
+	if style == null or not style.enabled or style.width <= 0.0:
+		return out
+	var polygon: PackedVector2Array = art.polygon
+	if polygon.is_empty():
+		return out
+	var mirror_on: bool = bool(art.mirror_enabled)
+	var axis: float = float(art.mirror_axis_x)
+	var clip: float = axis if mirror_on else NAN
+	if layer_kind == PolyPlusRegion.LAYER_KIND_POLYGON:
+		var names: Array = art.polygon_layer_names
+		var auth_pos := 0
+		var found_auth := false
+		for entry in art.polygon_layers:
+			var loop: PackedInt32Array = entry
+			var is_mirror: bool = mirror_on and _is_mirror_outline(polygon, loop, axis)
+			if not is_mirror:
+				var nm: String = String(names[auth_pos]) if auth_pos < names.size() and String(names[auth_pos]) != "" else "Polygon #%d" % auth_pos
+				auth_pos += 1
+				found_auth = (nm == layer_name)
+			if found_auth:
+				_append(out, build_loop_border(polygon, loop, style.width, style.color, clip))
+	else:  # BLENDER
+		var g: int = (art.blender_layer_names as Array).find(layer_name)
+		if g < 0:
+			return out
+		var groups: PackedInt32Array = art.blender_layer_groups
+		var tris := []
+		for idx in (art.blender_layer as Array).size():
+			var grp: int = groups[idx] if idx < groups.size() else 0
+			if grp != g:
+				continue
+			var tri: PackedInt32Array = art.blender_layer[idx]
+			if tri.size() >= 3:
+				tris.append(tri)
+		for loop in boundary_loops(tris):
+			_append(out, build_loop_border(polygon, loop, style.width, style.color, clip))
+	return out
+
+
 static func build_art_border(art: Resource) -> Dictionary:
 	var out := _empty()
 	if art == null:

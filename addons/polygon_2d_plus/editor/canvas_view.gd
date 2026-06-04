@@ -311,10 +311,10 @@ func _on_node_changed() -> void:
 	_marquee.release()
 	_drag_move.end()
 	_hit_tester.invalidate()
-	# Try to restore the previous view for this target; fall back to recenter.
+	# Try to restore the previous view for this target; fall back to fitting the frame.
 	if not _view.restore(_view_cache_key()):
 		_view.initialized = false
-		call_deferred("_recenter_view")
+		call_deferred("_zoom_to_frame")
 	_refresh_empty_overlay()
 	queue_redraw()
 
@@ -496,6 +496,14 @@ func _recenter_view() -> void:
 	queue_redraw()
 
 
+func _zoom_to_frame() -> void:
+	var frame: float = float(_session.frame_size) if _session != null else 128.0
+	_view.zoom_to_frame(size, frame)
+	_save_view_state()
+	zoom_changed.emit(_view.zoom)
+	queue_redraw()
+
+
 func _zoom_to_fit() -> void:
 	if _session == null or not _session.has_target():
 		_recenter_view()
@@ -527,8 +535,7 @@ func _draw() -> void:
 	if _session != null and _session.has_target():
 		if _session.test_seamless_enabled:
 			_draw_seamless_ghosts()
-		_draw_layer_border_fills()
-		_draw_polygon_fill()
+		_draw_layered_fills_and_borders()
 		_draw_face_highlights()
 		_draw_layer_mode_highlights()
 		_draw_edges()
@@ -615,19 +622,106 @@ func _draw_frame() -> void:
 				MIRROR_AXIS_COLOR, MIRROR_AXIS_WIDTH)
 
 
-func _draw_polygon_fill() -> void:
-	_draw_polygon_fill_at(Vector2.ZERO)
+# Per-layer interleaved draw. Fills are drawn in pure FACE-INDEX order — the same
+# order the face cache (hence the runtime) stacks them, so the stacking is always
+# correct. The only addition over a plain fill pass is that when consecutive faces
+# cross from one layer to the next, the layer we just finished gets its border
+# drawn right then — after its own fill, before the next layer's fill. That buries
+# a back layer's border under the front layer instead of letting it bleed over.
+func _draw_layered_fills_and_borders() -> void:
+	var pts: PackedVector2Array = _session.current_polygon()
+	if pts.size() < 3:
+		return
+	var art: Resource = _session.edited_resource
+	var colors: PackedColorArray = _build_vertex_colors(pts.size())
+	var face_count: int = _session.face_count()
+	var active: int = _session.active_layer_index
+	var clip: float = _session.mirror_axis_x if _session.mirror_enabled else NAN
+
+	# Map each flat entry → the "layer unit" that owns its border (Blender entries
+	# share one border per group; a Polygon mirror entry shares its auth entry's).
+	# `unit_key` is a stable string so a run of one layer's faces compares equal;
+	# `unit_auth` carries what the border draw needs (group g, or auth entry idx).
+	var unit_key: Dictionary[int, String] = {}      # entry idx → unit key
+	var unit_auth: Dictionary[int, int] = {}        # entry idx → group (blender) / auth entry (poly)
+	var unit_blender: Dictionary[int, bool] = {}    # entry idx → is blender
+	var kinds: PackedByteArray = _session.layer_kind
+	var last_poly_auth: int = -1
+	for i in kinds.size():
+		if kinds[i] == EditSession.LAYER_KIND_BLENDER:
+			var g: int = _session.group_of_entry(i)
+			unit_key[i] = "b%d" % g
+			unit_auth[i] = g
+			unit_blender[i] = true
+		else:
+			if not _session.is_mirror_entry(i):
+				last_poly_auth = i
+			unit_key[i] = "p%d" % last_poly_auth
+			unit_auth[i] = last_poly_auth
+			unit_blender[i] = false
+
+	# Collect visible faces per unit key, then draw in panel-top-to-bottom order
+	# (top of panel = first drawn = behind; bottom = last drawn = in front).
+	# Grouping by unit before drawing is necessary because Blender triangle-bag
+	# entries for different groups may be interleaved in the flat resource array,
+	# so iterating by flat face index cannot guarantee group-level draw order.
+	# Use Array (reference type) so append() mutates in-place inside the Dictionary.
+	var unit_faces: Dictionary = {}  # String → Array
+	for f in face_count:
+		var entry: int = _session.layer_for_face(f)
+		if entry < 0 or _session.is_entry_hidden(entry):
+			continue
+		var key: String = unit_key.get(entry, "")
+		if not unit_faces.has(key):
+			unit_faces[key] = []
+		unit_faces[key].append(f)
+
+	# Draw order: Blender groups in ascending g (g=0 = top of panel = behind),
+	# then Polygon entries in ascending entry index (matching the panel list order).
+	var draw_order: Array[String] = []
+	for g in _session.blender_layer_count():
+		var key: String = "b%d" % g
+		if unit_faces.has(key):
+			draw_order.append(key)
+	for i in kinds.size():
+		if kinds[i] != EditSession.LAYER_KIND_POLYGON or _session.is_mirror_entry(i):
+			continue
+		var key: String = unit_key.get(i, "")
+		if unit_faces.has(key) and not draw_order.has(key):
+			draw_order.append(key)
+
+	for key in draw_order:
+		var faces_arr: Array = unit_faces.get(key, [])
+		for f in faces_arr:
+			var fi: Vector3i = _session.face_indices(int(f))
+			if fi.x >= 0 and fi.y >= 0 and fi.z >= 0:
+				draw_polygon(PackedVector2Array([
+					_view.world_to_screen(pts[fi.x]),
+					_view.world_to_screen(pts[fi.y]),
+					_view.world_to_screen(pts[fi.z]),
+				]), PackedColorArray([colors[fi.x], colors[fi.y], colors[fi.z]]))
+		if faces_arr.is_empty():
+			continue
+		var sample_entry: int = _session.layer_for_face(int(faces_arr[0]))
+		_flush_unit_border(unit_blender.get(sample_entry, false), unit_auth.get(sample_entry, -1), art, pts, active, clip)
 
 
-# Draws the polygon fill the same way Godot's Polygon2D itself would —
-# triangulated, with per-vertex colors. `world_offset` shifts every triangle
-# by that many world units (used by the seamless preview to place ghost
-# tiles around the central frame).
+func _flush_unit_border(is_blender: bool, auth: int, art: Resource,
+		pts: PackedVector2Array, active: int, clip: float) -> void:
+	if art == null:
+		return
+	if is_blender:
+		_draw_blender_group_border(auth, art, pts, active, clip)
+	else:
+		_draw_polygon_entry_border(auth, art, pts, active, clip)
+
+
+# Seamless-ghost fill: all layers at once with a world offset (no borders).
 func _draw_polygon_fill_at(world_offset: Vector2) -> void:
 	var pts: PackedVector2Array = _session.current_polygon()
 	if pts.size() < 3:
 		return
-	var colors := _build_vertex_colors(pts.size())
+	var colors: PackedColorArray = _build_vertex_colors(pts.size())
 	var face_count: int = _session.face_count()
 	for f in face_count:
 		var fi: Vector3i = _session.face_indices(f)
@@ -635,13 +729,11 @@ func _draw_polygon_fill_at(world_offset: Vector2) -> void:
 			continue
 		if _session.is_entry_hidden(_session.layer_for_face(f)):
 			continue
-		var tri := PackedVector2Array([
+		draw_polygon(PackedVector2Array([
 			_view.world_to_screen(pts[fi.x] + world_offset),
 			_view.world_to_screen(pts[fi.y] + world_offset),
 			_view.world_to_screen(pts[fi.z] + world_offset),
-		])
-		var tri_colors := PackedColorArray([colors[fi.x], colors[fi.y], colors[fi.z]])
-		draw_polygon(tri, tri_colors)
+		]), PackedColorArray([colors[fi.x], colors[fi.y], colors[fi.z]]))
 
 
 # Ghost preview of the composited art replicated into the 8 tiles surrounding
@@ -661,67 +753,52 @@ func _draw_seamless_ghosts() -> void:
 			_draw_polygon_fill_at(Vector2(float(dx) * frame, float(dy) * frame))
 
 
-# Filled WYSIWYG preview of each layer's external BORDER — the real mitered
-# outward stroke baked into the render mesh (PolyLayerBorder). Drawn behind the
-# polygon fill so each fill tucks over its border's inner edge. Polygon layers are
-# bordered per entry (authoritative + baked mirror copy, so both halves show);
-# Blender layers from the silhouette of all the group's triangles (both mirror
-# halves at once). Visibility is the per-layer "Enabled" flag on the style. Runs
-# on the LIVE session points so dragging a vertex updates the border immediately.
-func _draw_layer_border_fills() -> void:
-	var art: Resource = _session.edited_resource
+# Border preview for a single Blender group. Called after that group's fill
+# so its border sits above the group but below any layers in front of it.
+func _draw_blender_group_border(g: int, art: Resource, pts: PackedVector2Array,
+		active: int, clip: float) -> void:
 	if art == null or (art.layer_borders as Array).is_empty():
 		return
-	var pts: PackedVector2Array = _session.current_polygon()
-	if pts.is_empty():
+	var owner: int = EditSession.blender_active_index(g)
+	if _session.is_layer_hidden(owner):
 		return
-	var active: int = _session.active_layer_index
-	var clip: float = _session.mirror_axis_x if _session.mirror_enabled else NAN
+	var nm: String = _session.blender_layer_name(g)
+	var style: PolyPlusLayerBorder = art.find_layer_border(PolyPlusRegion.LAYER_KIND_BLENDER, nm)
+	if style == null or not style.enabled or style.width <= 0.0:
+		return
+	var show_tris: bool = _session.is_border_tris_shown(PolyPlusRegion.LAYER_KIND_BLENDER, nm)
+	var segs: PackedInt32Array = _session.blender_group_boundary_segments(g)
+	if segs.is_empty():
+		return
+	for loop: PackedInt32Array in PolyLayerBorder.stitch_segments(segs):
+		_fill_border(PolyLayerBorder.build_loop_border(pts, loop, style.width, style.color, clip),
+			style.color, false, show_tris)
 
-	# Polygon layers — one border per entry; a mirror entry (baked right half)
-	# inherits the previous authoritative entry's style.
+
+# Border preview for a single Polygon auth entry (+ its mirror, if present).
+# Called after that entry's fill.
+func _draw_polygon_entry_border(auth_idx: int, art: Resource, pts: PackedVector2Array,
+		active: int, clip: float) -> void:
+	if art == null or (art.layer_borders as Array).is_empty():
+		return
 	var polys: Array = _session.current_polygons()
 	var kinds: PackedByteArray = _session.layer_kind
-	var current_owner: int = -1
-	var last_style: PolyPlusLayerBorder = null
-	var last_show := false
-	for i in polys.size():
-		if i >= kinds.size() or kinds[i] != _session.LAYER_KIND_POLYGON:
-			continue
-		var style: PolyPlusLayerBorder
-		if _session.is_mirror_entry(i):
-			style = last_style   # mirror entry shares the auth layer's style + overlay
-		else:
-			current_owner = i
-			var nm: String = _session.polygon_layer_name(i)
-			style = art.find_layer_border(PolyPlusRegion.LAYER_KIND_POLYGON, nm)
-			last_style = style
-			last_show = _session.is_border_tris_shown(PolyPlusRegion.LAYER_KIND_POLYGON, nm)
+	var nm: String = _session.polygon_layer_name(auth_idx)
+	var style: PolyPlusLayerBorder = art.find_layer_border(PolyPlusRegion.LAYER_KIND_POLYGON, nm)
+	if style == null or not style.enabled or style.width <= 0.0:
+		return
+	var show_tris: bool = _session.is_border_tris_shown(PolyPlusRegion.LAYER_KIND_POLYGON, nm)
+	# Auth entry + immediately following mirror entry (if any).
+	var end: int = auth_idx + 1
+	while end < polys.size() and end < kinds.size() \
+			and kinds[end] == EditSession.LAYER_KIND_POLYGON \
+			and _session.is_mirror_entry(end):
+		end += 1
+	for i: int in range(auth_idx, end):
 		if _session.is_entry_hidden(i):
 			continue
-		if style == null or not style.enabled or style.width <= 0.0:
-			continue
-		var owner: int = current_owner if current_owner >= 0 else i
 		_fill_border(PolyLayerBorder.build_loop_border(pts, polys[i], style.width, style.color, clip),
-			style.color, owner != active, last_show)
-
-	# Blender layers — silhouette of the whole group (both mirror halves at once).
-	for g in _session.blender_layer_count():
-		var owner: int = EditSession.blender_active_index(g)
-		if _session.is_layer_hidden(owner):
-			continue
-		var nm: String = _session.blender_layer_name(g)
-		var style: PolyPlusLayerBorder = art.find_layer_border(
-			PolyPlusRegion.LAYER_KIND_BLENDER, nm)
-		if style == null or not style.enabled or style.width <= 0.0:
-			continue
-		var show_tris: bool = _session.is_border_tris_shown(PolyPlusRegion.LAYER_KIND_BLENDER, nm)
-		var segs: PackedInt32Array = _session.blender_group_boundary_segments(g)
-		if segs.is_empty():
-			continue
-		for loop in PolyLayerBorder.stitch_segments(segs):
-			_fill_border(PolyLayerBorder.build_loop_border(pts, loop, style.width, style.color, clip),
-				style.color, owner != active, show_tris)
+			style.color, false, show_tris)
 
 
 # Draw a border geometry dict (verts/indices) filled, world→screen, dimmed when
@@ -1998,6 +2075,15 @@ func _dispatch_action(action: String) -> bool:
 			GeometryOps.fill_triangle_from_verts(_session)
 		"fill_tri_edges":
 			GeometryOps.fill_triangle_from_edges(_session)
+		"pair_verts":
+			if _session.edit_mode == MODE_VERTEX:
+				var sel: PackedInt32Array = _session.selected_vertices.duplicate()
+				if sel.size() >= 2:
+					_session.toggle_pair(sel)
+		"detach_faces":
+			GeometryOps.detach_selected_faces(_session)
+		"preview_tri_poly":
+			_session.set_preview_mode(PREVIEW_NONE if _session.preview_mode == PREVIEW_TRI_POLY else PREVIEW_TRI_POLY)
 		"file_new", "open_shortcuts":
 			host_action_requested.emit(action)
 		_:
@@ -2015,10 +2101,12 @@ func _update_preview(screen_pos: Vector2) -> void:
 			_preview_valid = _session.has_target()
 		PREVIEW_TRI_E:
 			# Stitch only ever expands the shape — when the cursor sits inside a
-			# Blender triangle (within the shape) show no preview at all; the tool
+			# Blender triangle of the active layer show no preview at all; the tool
 			# is for adding triangles to the silhouette, never inside it.
+			# Only the active layer's faces suppress the preview; other layers are ignored.
 			var inside_face := _filter_hidden_face(_hit_tester.hit_test_face(screen_pos))
-			if inside_face >= 0 and _session.face_is_blender(inside_face):
+			if inside_face >= 0 and _session.face_is_blender(inside_face) \
+					and _session.entry_to_layer_index(_session.layer_for_face(inside_face)) == _session.active_layer_index:
 				_preview_hit_edge = -1
 				_preview_valid = false
 			else:
@@ -2048,8 +2136,19 @@ func _update_preview(screen_pos: Vector2) -> void:
 				_preview_valid = false
 		PREVIEW_PAINT, PREVIEW_PAINT_AVG:
 			# Paint previews piggy-back on the regular hover highlight; no ghost.
-			_update_hover(screen_pos)
-			_preview_valid = true
+			# Mirror right-half is read-only — suppress hover and disarm the commit.
+			if _session.mirror_enabled \
+					and MirrorNormalize.side_of(
+							_view.screen_to_world(screen_pos).x,
+							_session.mirror_axis_x) > 0:
+				_session.set_hovered_vertex(-1)
+				_session.set_hovered_edge(-1)
+				_session.set_hovered_face(-1)
+				_session.set_hovered_layer(EditSession.NO_LAYER_HOVER)
+				_preview_valid = false
+			else:
+				_update_hover(screen_pos)
+				_preview_valid = true
 		PREVIEW_SUBDIVIDE:
 			# Subdivide ghost lives on the edge midpoint of whichever edge the
 			# cursor is closest to. `_preview_hit_edge` carries the index so
@@ -2060,6 +2159,19 @@ func _update_preview(screen_pos: Vector2) -> void:
 
 func _mmb_instant_paint(screen_pos: Vector2) -> void:
 	if _session == null or not _session.has_target():
+		return
+	if _session.mirror_enabled \
+			and MirrorNormalize.side_of(
+					_view.screen_to_world(screen_pos).x,
+					_session.mirror_axis_x) > 0:
+		return
+	if _session.edit_mode == MODE_LAYER:
+		var lyr: int = _layer_under_cursor(screen_pos)
+		if lyr == EditSession.NO_LAYER_HOVER:
+			return
+		var verts: PackedInt32Array = _session.layer_verts(lyr)
+		if not verts.is_empty():
+			PaintTools.paint_vertices(_session, verts, _session.paint_color)
 		return
 	var hit: int = _hit_tester.hit_test_for_mode(screen_pos)
 	var target: PackedInt32Array = PaintTools.resolve_paint_target(_session, hit)
@@ -2097,13 +2209,25 @@ func _commit_preview() -> void:
 			PreviewTools.commit_cut(
 				_session, _preview_hit_face, _preview_cut_edge_k, _session.preview_cut_t)
 		PREVIEW_PAINT:
-			var hit_p: int = _hit_tester.hit_test_for_mode(_last_mouse_screen)
-			var target: PackedInt32Array = PaintTools.resolve_paint_target(_session, hit_p)
-			if not target.is_empty():
-				PaintTools.paint_vertices(_session, target, _session.paint_color)
+			if _session.edit_mode == MODE_LAYER:
+				var lyr: int = _session.hovered_layer
+				if lyr != EditSession.NO_LAYER_HOVER:
+					var verts: PackedInt32Array = _session.layer_verts(lyr)
+					if not verts.is_empty():
+						PaintTools.paint_vertices(_session, verts, _session.paint_color)
+			else:
+				var hit_p: int = _hit_tester.hit_test_for_mode(_last_mouse_screen)
+				var target: PackedInt32Array = PaintTools.resolve_paint_target(_session, hit_p)
+				if not target.is_empty():
+					PaintTools.paint_vertices(_session, target, _session.paint_color)
 		PREVIEW_PAINT_AVG:
-			var hit_a: int = _hit_tester.hit_test_for_mode(_last_mouse_screen)
-			PaintTools.paint_avg_at_hit(_session, hit_a)
+			if _session.edit_mode == MODE_LAYER:
+				var lyr: int = _session.hovered_layer
+				if lyr != EditSession.NO_LAYER_HOVER:
+					PaintTools.paint_avg_layer(_session, lyr)
+			else:
+				var hit_a: int = _hit_tester.hit_test_for_mode(_last_mouse_screen)
+				PaintTools.paint_avg_at_hit(_session, hit_a)
 		PREVIEW_SUBDIVIDE:
 			GeometryOps.subdivide_one_edge(_session, _preview_hit_edge)
 	# After commit, edge/face indices are stale — invalidate so we recompute on next motion.

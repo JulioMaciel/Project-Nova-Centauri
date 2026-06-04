@@ -52,6 +52,8 @@ const DEFAULTS: Dictionary = {
 	"split_verts":        {"label": "Split Vertices",       "category": "Edit",      "key": KEY_NONE,     "mods": []},
 	"fill_tri_verts":     {"label": "Fill Triangle from Verts","category": "Edit",   "key": KEY_NONE,     "mods": []},
 	"fill_tri_edges":     {"label": "Fill Triangle from Edges","category": "Edit",   "key": KEY_NONE,     "mods": []},
+	"pair_verts":         {"label": "Pair Vertices",          "category": "Edit",    "key": KEY_NONE,     "mods": []},
+	"detach_faces":       {"label": "Rip Faces",              "category": "Edit",    "key": KEY_NONE,     "mods": []},
 
 	# View
 	"recenter_view":      {"label": "Recenter View",        "category": "View",      "key": KEY_F,        "mods": []},
@@ -69,6 +71,7 @@ const DEFAULTS: Dictionary = {
 	"new_polygon_layer":  {"label": "Add Polygon Layer",      "category": "Layers",    "key": KEY_NONE,     "mods": []},
 
 	# Preview tools
+	"preview_tri_poly":   {"label": "New Poly",             "category": "Tools",     "key": KEY_NONE,     "mods": []},
 	"preview_tri":        {"label": "New Triangle",         "category": "Tools",     "key": KEY_T,        "mods": []},
 	"preview_tri_e":      {"label": "Stitch Triangle",      "category": "Tools",     "key": KEY_Y,        "mods": []},
 	"preview_cut":        {"label": "Cut Triangle",         "category": "Tools",     "key": KEY_X,        "mods": []},

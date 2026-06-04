@@ -4,6 +4,7 @@ extends Control
 const CanvasView := preload("res://addons/polygon_2d_plus/editor/canvas_view.gd")
 const EditSession := preload("res://addons/polygon_2d_plus/editor/edit_session.gd")
 const GeometryOps := preload("res://addons/polygon_2d_plus/editor/tools/geometry_ops.gd")
+const PaintTools := preload("res://addons/polygon_2d_plus/editor/tools/paint_tools.gd")
 const ShortcutSettingsUI := preload("res://addons/polygon_2d_plus/editor/shortcuts/shortcut_settings_ui.gd")
 const PolyPlusArtScript := preload("res://addons/polygon_2d_plus/nodes/poly_plus_art.gd")
 const PolyRegion := preload("res://addons/polygon_2d_plus/nodes/poly_plus_region.gd")
@@ -429,6 +430,12 @@ func _on_triangle_cut_pressed() -> void:
 	GeometryOps.triangle_cut(_session)
 
 
+func _on_detach_faces_pressed() -> void:
+	if not _ensure_context(MODE_FACE, REQ_LAYER_BLENDER):
+		return
+	GeometryOps.detach_selected_faces(_session)
+
+
 func _on_test_seamless_toggled(pressed: bool) -> void:
 	if _session != null:
 		_session.set_test_seamless_enabled(pressed)
@@ -673,6 +680,13 @@ func _on_layer_reorder_requested(from_flat_idx: int, to_flat_idx: int, after: bo
 	_session.reorder_polygon_layer(from_flat_idx, to_flat_idx, after)
 
 
+func _on_blender_layer_reorder_requested(from_group: int, to_group: int) -> void:
+	if _session == null or not _session.has_target():
+		return
+	_session.reorder_blender_layer(from_group, to_group)
+	_autosave_current()
+
+
 # Called by the region inspector after it mutates the active layer's role/rule.
 # Region data is runtime-colour metadata (no canvas geometry), so we just persist
 # the .tres; `refresh` rebuilds the inspector when the change alters which fields
@@ -724,6 +738,31 @@ func _on_swatch_pressed(id: int) -> void:
 	var colors: Array = _session.recent_colors
 	if id >= 0 and id < colors.size():
 		_session.set_paint_color(colors[id])
+
+
+func _on_swatch_gui_input(event: InputEvent, id: int) -> void:
+	if not (event is InputEventMouseButton):
+		return
+	var mb: InputEventMouseButton = event as InputEventMouseButton
+	if mb.button_index != MOUSE_BUTTON_RIGHT or not mb.pressed:
+		return
+	if _session == null:
+		return
+	var colors: Array = _session.recent_colors
+	if id < 0 or id >= colors.size():
+		return
+	PaintTools.paint_vertices(_session, _session.current_layer_verts(), colors[id])
+
+
+func _on_ribbon_gui_input(event: InputEvent) -> void:
+	if not (event is InputEventMouseButton):
+		return
+	var mb: InputEventMouseButton = event as InputEventMouseButton
+	if mb.button_index != MOUSE_BUTTON_RIGHT or not mb.pressed:
+		return
+	if _session == null:
+		return
+	PaintTools.paint_vertices(_session, _session.current_layer_verts(), _session.paint_color)
 
 
 func _refresh_status_strip() -> void:

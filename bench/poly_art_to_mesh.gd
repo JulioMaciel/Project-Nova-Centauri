@@ -114,20 +114,20 @@ static func build_render_plan(art: Resource) -> Dictionary:
 	var colors := _padded_colors(art.vertex_colors, polygon.size())
 	var uvs := _padded_uv(art.uv, polygon, float(art.frame_size))
 
-	# Bucket every triangle by the part it belongs to. `claimed[tri_key]` guards a
-	# triangle from also landing in the static part.
-	var eye_tris: Array = []          # Array of [a,b,c]
-	var eye_mask: PackedInt32Array = PackedInt32Array()   # parallel mask id per eye tri
+	# Pre-bucket eye and tint triangles, recording which layer each tint belongs to
+	# so we can emit tint parts in per-layer Z order below.
+	var eye_tris: Array = []
+	var eye_mask: PackedInt32Array = PackedInt32Array()
 	var iris_rule: PolyPlusColorRule = null
-	var iris_param := ""              # iris role name → per-pawn iris index param key
-	var tint_parts: Array = []        # Array of { role_name, rule, tris:Array }
-
+	var iris_param := ""
+	# tint entry: { role_name, rule, tris, layer_kind:int, layer_name:String }
+	var tint_parts: Array = []
 	for region in art.regions:
 		if region == null or region.role_name == "":
 			continue
 		var role = art.find_role(region.role_name)
 		if role == null:
-			continue   # dangling role reference → treat as static (baked)
+			continue
 		var tris := _region_triangles(art, region)
 		if tris.is_empty():
 			continue
@@ -140,50 +140,102 @@ static func build_render_plan(art: Resource) -> Dictionary:
 				iris_rule = role.rule
 				iris_param = region.role_name
 		elif role.is_tint_behavior():
-			tint_parts.append({ "role_name": region.role_name, "rule": role.rule, "tris": tris })
-		# Unroled layers fall through — rendered by the static part with baked
-		# colours (no separate part needed).
+			tint_parts.append({ "role_name": region.role_name, "rule": role.rule, "tris": tris,
+				"layer_kind": int(region.layer_kind), "layer_name": String(region.layer_name) })
 
-	# Static part = every triangle NOT pulled into the eye part or a tint part.
-	# (STATIC-tagged triangles are claimed but still belong here — they just keep
-	# their baked colours, which is the static part's job.)
 	var static_claimed := {}
 	for p in tint_parts:
 		for t in p.tris:
 			static_claimed[_tri_key(t)] = true
 	for t in eye_tris:
 		static_claimed[_tri_key(t)] = true
-	var static_tris: Array = []
-	for t in _all_triangles(art, polygon):
-		if not static_claimed.has(_tri_key(t)):
-			static_tris.append(t)
 
-	if not static_tris.is_empty():
-		plan.parts.append({ "kind": "static", "role_name": "", "name": "static",
-			"mesh": _submesh(polygon, colors, uvs, static_tris, null), "rule": null })
-	for p in tint_parts:
-		plan.parts.append({ "kind": "tint", "role_name": p.role_name, "name": p.role_name,
-			"mesh": _submesh(polygon, colors, uvs, p.tris, null), "rule": p.rule })
+	# Emit parts per layer in render order (Blender groups first, then Polygon layers).
+	# Each layer contributes: [static fill] [tint fills] [border] — so borders sit
+	# above their own layer's fill and above all layers behind, but below layers in front.
+
+	# --- Blender groups ---
+	var blender_entries: Array = art.blender_layer
+	var groups: PackedInt32Array = art.blender_layer_groups
+	var blender_names: Array = art.blender_layer_names
+	var group_count: int = max(1, blender_names.size())
+	for g in groups:
+		if g >= group_count:
+			group_count = g + 1
+	for g in group_count:
+		var g_name: String = String(blender_names[g]) if g < blender_names.size() and String(blender_names[g]) != "" \
+				else ("Blender" if g == 0 else "Blender %d" % (g + 1))
+		var layer_static: Array = []
+		for i in blender_entries.size():
+			var grp: int = groups[i] if i < groups.size() else 0
+			if grp != g:
+				continue
+			var tri: PackedInt32Array = blender_entries[i]
+			if tri.size() < 3:
+				continue
+			var t := PackedInt32Array([tri[0], tri[1], tri[2]])
+			if not static_claimed.has(_tri_key(t)):
+				layer_static.append(t)
+		if not layer_static.is_empty():
+			plan.parts.append({ "kind": "static", "role_name": "", "name": "static_b%d" % g,
+				"mesh": _submesh(polygon, colors, uvs, layer_static, null), "rule": null })
+		for tp in tint_parts:
+			if tp.layer_kind == PolyPlusRegion.LAYER_KIND_BLENDER and tp.layer_name == g_name:
+				plan.parts.append({ "kind": "tint", "role_name": tp.role_name, "name": tp.role_name,
+					"mesh": _submesh(polygon, colors, uvs, tp.tris, null), "rule": tp.rule })
+		var bm := _border_mesh_for_layer(art, PolyPlusRegion.LAYER_KIND_BLENDER, g_name)
+		if bm != null:
+			plan.parts.append({ "kind": "border", "role_name": "", "name": "border_b%d" % g,
+				"mesh": bm, "rule": null })
+
+	# --- Polygon layers ---
+	var poly_entries: Array = art.polygon_layers
+	var poly_names: Array = art.polygon_layer_names
+	var mirror_on: bool = bool(art.mirror_enabled)
+	var mirror_axis: float = float(art.mirror_axis_x)
+	var auth_pos := 0
+	var li := 0
+	while li < poly_entries.size():
+		var loop: PackedInt32Array = poly_entries[li]
+		var p_name: String = String(poly_names[auth_pos]) if auth_pos < poly_names.size() and String(poly_names[auth_pos]) != "" \
+				else "Polygon #%d" % auth_pos
+		auth_pos += 1
+		# Gather triangles for this auth entry + any immediately following mirror entries.
+		var layer_tris: Array = _triangulate_outline(loop, polygon)
+		li += 1
+		while li < poly_entries.size() and mirror_on \
+				and PolyLayerBorder._is_mirror_outline(polygon, poly_entries[li], mirror_axis):
+			for t in _triangulate_outline(poly_entries[li], polygon):
+				layer_tris.append(t)
+			li += 1
+		var layer_static: Array = []
+		for t in layer_tris:
+			if not static_claimed.has(_tri_key(t)):
+				layer_static.append(t)
+		if not layer_static.is_empty():
+			plan.parts.append({ "kind": "static", "role_name": "", "name": "static_p%d" % (auth_pos - 1),
+				"mesh": _submesh(polygon, colors, uvs, layer_static, null), "rule": null })
+		for tp in tint_parts:
+			if tp.layer_kind == PolyPlusRegion.LAYER_KIND_POLYGON and tp.layer_name == p_name:
+				plan.parts.append({ "kind": "tint", "role_name": tp.role_name, "name": tp.role_name,
+					"mesh": _submesh(polygon, colors, uvs, tp.tris, null), "rule": tp.rule })
+		var bm := _border_mesh_for_layer(art, PolyPlusRegion.LAYER_KIND_POLYGON, p_name)
+		if bm != null:
+			plan.parts.append({ "kind": "border", "role_name": "", "name": "border_p%d" % (auth_pos - 1),
+				"mesh": bm, "rule": null })
+
+	# Eye at the end — typically one specific layer but safe to draw last since
+	# the eye shader relies on its own mask, not Z fighting with other fills.
 	if not eye_tris.is_empty():
 		plan.parts.append({ "kind": "eye", "role_name": "", "name": "eye",
 			"mesh": _submesh(polygon, colors, uvs, eye_tris, eye_mask),
 			"rule": null, "iris_rule": iris_rule, "iris_param": iris_param })
-
-	# External borders: one static-coloured part PREPENDED so it draws behind the
-	# fills (each fill tucks over its border's inner edge → only the outward ring
-	# shows). The border colour rides on the mesh vertices and instance.color stays
-	# WHITE, so a layer's tint role never recolours its border. Renders exactly
-	# like the static part (kind "border" is neither "tint" nor "eye").
-	var border_mesh := _border_mesh(art)
-	if border_mesh != null:
-		plan.parts.insert(0, { "kind": "border", "role_name": "", "name": "border",
-			"mesh": border_mesh, "rule": null })
 	return plan
 
 
-# ArrayMesh of every enabled per-layer external border, or null if none.
-static func _border_mesh(art: Resource) -> ArrayMesh:
-	var geo := PolyLayerBorder.build_art_border(art)
+# ArrayMesh for one specific layer's border, or null if none / disabled.
+static func _border_mesh_for_layer(art: Resource, layer_kind: int, layer_name: String) -> ArrayMesh:
+	var geo := PolyLayerBorder.build_single_layer_border(art, layer_kind, layer_name)
 	var verts: PackedVector2Array = geo.verts
 	if verts.is_empty():
 		return null

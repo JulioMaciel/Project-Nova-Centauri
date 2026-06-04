@@ -142,7 +142,7 @@ func refresh_tools() -> void:
 	_set_preview_button(EditSession.PREVIEW_SUBDIVIDE, has_target, _session.preview_mode == EditSession.PREVIEW_SUBDIVIDE)
 
 	# Exclusive action tools, gated by the opposite kind being present.
-	const BLENDER_EXCL := ["triangle_cut", "fill_v", "fill_e", "split"]
+	const BLENDER_EXCL := ["triangle_cut", "detach_faces", "fill_v", "fill_e", "split"]
 	const POLYGON_EXCL := ["create_edge", "insert"]
 	for b in action_buttons:
 		var disabled: bool = not has_target
@@ -198,18 +198,22 @@ func refresh_layers() -> void:
 				blender_verts[vi] = true
 		var b_idx: int = EditSession.blender_active_index(g)
 		layers_list.add_child(_make_layer_row(b_idx, _session.blender_layer_name(g),
-				"%d tris - %d verts" % [blender_count, blender_verts.size()], -1))
+				"%d tris - %d verts" % [blender_count, blender_verts.size()], -1, -1, -1, group_count))
 	# One row per Polygon layer.
-	var poly_position := 0
+	var poly_indices: Array[int] = []
 	for i in polys.size():
 		if i >= _session.layer_kind.size() or _session.layer_kind[i] != EditSession.LAYER_KIND_POLYGON:
 			continue
 		if _session.is_mirror_entry(i):
 			continue
+		poly_indices.append(i)
+	for p in poly_indices.size():
+		var i: int = poly_indices[p]
+		var prev_idx: int = poly_indices[p - 1] if p > 0 else -1
+		var next_idx: int = poly_indices[p + 1] if p < poly_indices.size() - 1 else -1
 		var entry: PackedInt32Array = polys[i] as PackedInt32Array
 		layers_list.add_child(_make_layer_row(i, _session.polygon_layer_name(i),
-				"%d verts" % entry.size(), poly_position))
-		poly_position += 1
+				"%d verts" % entry.size(), p, prev_idx, next_idx))
 	_resize_right_island_to_content.call_deferred()
 
 
@@ -638,6 +642,7 @@ func _build_left_island(canvas_stack: Control) -> void:
 	pair_vertices_button = _add_action_tool("pair_verts", "BoneAttachment2D", "Pair Verts", "Pair the selected vertices so moving any one moves all the others (toggle)", Callable(_host, "_on_pair_vertices_pressed"))
 	edge_insert_button = _add_action_tool("insert", "EditorHandleAdd", "Insert Vert", "Hover an edge of the active Polygon layer to ghost a new vertex; LMB inserts it", Callable(_host, "_on_edge_insert_toggled"), true)
 	_add_action_tool("triangle_cut", "ToolTriangle", "Extract Triangle", "Detach selected triangles so they no longer share vertices", Callable(_host, "_on_triangle_cut_pressed"))
+	_add_action_tool("detach_faces", "Unlink", "Rip Faces", "Detach selected faces by duplicating only vertices shared with unselected triangles", Callable(_host, "_on_detach_faces_pressed"))
 
 
 func _build_right_island(canvas_stack: Control) -> void:
@@ -716,10 +721,12 @@ func _on_add_layer_menu_id_pressed(id: int) -> void:
 
 func _build_paint_dock(canvas_stack: Control) -> void:
 	bottom_left_island = make_floating_panel()
+	bottom_left_island.anchor_left = 0.5
+	bottom_left_island.anchor_right = 0.5
 	bottom_left_island.anchor_top = 1.0
 	bottom_left_island.anchor_bottom = 1.0
-	bottom_left_island.offset_left = 16.0
-	bottom_left_island.offset_right = 360.0
+	bottom_left_island.offset_left = -172.0
+	bottom_left_island.offset_right = 172.0
 	bottom_left_island.offset_top = -80.0
 	bottom_left_island.offset_bottom = -20.0
 	canvas_stack.add_child(bottom_left_island)
@@ -731,8 +738,9 @@ func _build_paint_dock(canvas_stack: Control) -> void:
 
 	ribbon_picker = ColorPickerButton.new()
 	ribbon_picker.custom_minimum_size = Vector2(36, 32)
-	ribbon_picker.tooltip_text = "Active paint color — click to pick; Alt+MMB on the canvas to sample"
+	ribbon_picker.tooltip_text = "Active paint color — LMB to pick; RMB paints entire active layer; Alt+MMB on the canvas to sample"
 	ribbon_picker.color_changed.connect(Callable(_host, "_on_ribbon_color_changed"))
+	ribbon_picker.gui_input.connect(Callable(_host, "_on_ribbon_gui_input"))
 	row.add_child(ribbon_picker)
 	row.add_child(VSeparator.new())
 
@@ -743,7 +751,9 @@ func _build_paint_dock(canvas_stack: Control) -> void:
 	for i in 6:
 		var btn := Button.new()
 		btn.custom_minimum_size = Vector2(28, 28)
+		btn.tooltip_text = "LMB sets active paint color — RMB paints entire active layer"
 		btn.pressed.connect(Callable(_host, "_on_swatch_pressed").bind(i))
+		btn.gui_input.connect(Callable(_host, "_on_swatch_gui_input").bind(i))
 		swatch_row.add_child(btn)
 		_recent_swatch_buttons.append(btn)
 
@@ -840,7 +850,7 @@ func _set_preview_button(preview_mode: int, enabled: bool, pressed: bool) -> voi
 	btn.set_pressed_no_signal(pressed)
 
 
-func _make_layer_row(layer_index: int, title: String, detail: String, poly_position: int) -> Control:
+func _make_layer_row(layer_index: int, title: String, detail: String, poly_position: int, prev_poly_idx: int = -1, next_poly_idx: int = -1, blender_group_count: int = 0) -> Control:
 	# The row itself is the interactive surface (select / rename / drag-reorder);
 	# the inner HBox is mouse-transparent so events reach it across the full
 	# width. Only the eye / delete Buttons keep their own input.
@@ -912,11 +922,73 @@ func _make_layer_row(layer_index: int, title: String, detail: String, poly_posit
 	if _session != null and _session.active_layer_index == layer_index:
 		row.set_active(true)
 
+	# Up/Down reorder buttons (all layers).
+	if poly_position >= 0:
+		var order_box := VBoxContainer.new()
+		order_box.add_theme_constant_override("separation", 0)
+		var up_btn := Button.new()
+		up_btn.flat = true
+		up_btn.custom_minimum_size = Vector2(22, 22)
+		up_btn.tooltip_text = "Move layer up"
+		up_btn.disabled = prev_poly_idx < 0
+		if theme and theme.has_icon("ArrowUp", "EditorIcons"):
+			up_btn.icon = theme.get_icon("ArrowUp", "EditorIcons")
+		else:
+			up_btn.text = "▲"
+		if prev_poly_idx >= 0:
+			up_btn.pressed.connect(Callable(_host, "_on_layer_reorder_requested").bind(layer_index, prev_poly_idx, false))
+		order_box.add_child(up_btn)
+		var dn_btn := Button.new()
+		dn_btn.flat = true
+		dn_btn.custom_minimum_size = Vector2(22, 22)
+		dn_btn.tooltip_text = "Move layer down"
+		dn_btn.disabled = next_poly_idx < 0
+		if theme and theme.has_icon("ArrowDown", "EditorIcons"):
+			dn_btn.icon = theme.get_icon("ArrowDown", "EditorIcons")
+		else:
+			dn_btn.text = "▼"
+		if next_poly_idx >= 0:
+			dn_btn.pressed.connect(Callable(_host, "_on_layer_reorder_requested").bind(layer_index, next_poly_idx, true))
+		order_box.add_child(dn_btn)
+		inner.add_child(order_box)
+	elif layer_index < 0 and blender_group_count > 1:
+		var g: int = -layer_index - 1
+		var order_box := VBoxContainer.new()
+		order_box.add_theme_constant_override("separation", 0)
+		var up_btn := Button.new()
+		up_btn.flat = true
+		up_btn.custom_minimum_size = Vector2(22, 22)
+		up_btn.tooltip_text = "Move layer up"
+		up_btn.disabled = g == 0
+		if theme and theme.has_icon("ArrowUp", "EditorIcons"):
+			up_btn.icon = theme.get_icon("ArrowUp", "EditorIcons")
+		else:
+			up_btn.text = "▲"
+		if g > 0:
+			up_btn.pressed.connect(Callable(_host, "_on_blender_layer_reorder_requested").bind(g, g - 1))
+		order_box.add_child(up_btn)
+		var dn_btn := Button.new()
+		dn_btn.flat = true
+		dn_btn.custom_minimum_size = Vector2(22, 22)
+		dn_btn.tooltip_text = "Move layer down"
+		dn_btn.disabled = g >= blender_group_count - 1
+		if theme and theme.has_icon("ArrowDown", "EditorIcons"):
+			dn_btn.icon = theme.get_icon("ArrowDown", "EditorIcons")
+		else:
+			dn_btn.text = "▼"
+		if g < blender_group_count - 1:
+			dn_btn.pressed.connect(Callable(_host, "_on_blender_layer_reorder_requested").bind(g, g + 1))
+		order_box.add_child(dn_btn)
+		inner.add_child(order_box)
+
 	# Delete (every layer; the session refuses to remove the last Blender layer).
 	var del := Button.new()
-	del.text = "x"
 	del.tooltip_text = "Delete layer"
 	del.custom_minimum_size = Vector2(28, 28)
+	if theme and theme.has_icon("Remove", "EditorIcons"):
+		del.icon = theme.get_icon("Remove", "EditorIcons")
+	else:
+		del.text = "x"
 	del.pressed.connect(Callable(_host, "_on_layer_delete_pressed").bind(layer_index))
 	inner.add_child(del)
 

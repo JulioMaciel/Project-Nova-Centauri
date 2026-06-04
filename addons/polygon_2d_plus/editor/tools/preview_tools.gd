@@ -113,6 +113,9 @@ static func find_nearest_edge_world(session, world_pos: Vector2, max_world_dist:
 		# Hidden layers are non-interactive: never target their edges for a stitch.
 		if session.is_entry_hidden(entry):
 			continue
+		# Only snap to edges that belong to the currently active layer.
+		if session.entry_to_layer_index(entry) != session.active_layer_index:
+			continue
 		var ep: Vector2i = session.edge_endpoints(e)
 		# Exterior-only: skip interior edges shared by two Blender triangles, so
 		# a stitch always grows the silhouette rather than splitting the shape.

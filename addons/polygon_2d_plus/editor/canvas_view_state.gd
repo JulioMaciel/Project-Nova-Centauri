@@ -56,6 +56,16 @@ func zoom_to_fit(canvas_size: Vector2, pts: PackedVector2Array) -> bool:
 	return true
 
 
+func zoom_to_frame(canvas_size: Vector2, frame_size: float) -> void:
+	if canvas_size.x <= 0.0 or canvas_size.y <= 0.0 or frame_size <= 0.0:
+		return
+	var margin: float = 0.85
+	zoom = clamp(min(canvas_size.x, canvas_size.y) / frame_size * margin, ZOOM_MIN, ZOOM_MAX)
+	var center := Vector2(frame_size, frame_size) * 0.5
+	offset = center - (canvas_size / zoom) * 0.5
+	initialized = true
+
+
 func zoom_at(screen_pos: Vector2, factor: float) -> void:
 	var world_before := screen_to_world(screen_pos)
 	zoom = clamp(zoom * factor, ZOOM_MIN, ZOOM_MAX)

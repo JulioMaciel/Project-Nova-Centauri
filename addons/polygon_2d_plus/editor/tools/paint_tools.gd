@@ -128,6 +128,27 @@ static func paint_avg_at_hit(session, hit_index: int) -> bool:
 	return paint_vertices(session, target, avg)
 
 
+static func paint_avg_layer(session, layer_index: int) -> bool:
+	var verts: PackedInt32Array = session.layer_verts(layer_index)
+	if verts.is_empty():
+		return false
+	var old_colors: PackedColorArray = session.current_vertex_colors()
+	var default_color: Color = session.current_default_color()
+	var r := 0.0
+	var g := 0.0
+	var b := 0.0
+	var a := 0.0
+	for i in verts:
+		var c: Color = old_colors[i] if i < old_colors.size() else default_color
+		r += c.r
+		g += c.g
+		b += c.b
+		a += c.a
+	var inv: float = 1.0 / float(verts.size())
+	var avg := Color(r * inv, g * inv, b * inv, a * inv)
+	return paint_vertices(session, verts, avg)
+
+
 static func _vertex_edge_neighbors(session, v: int) -> PackedInt32Array:
 	var out := PackedInt32Array()
 	var seen: Dictionary = {}

@@ -1207,6 +1207,78 @@ func _apply_active_layer_state(new_index: int) -> void:
 # would be a zero-vertex shape with no canvas affordance to populate it.
 # One undo step covers the polygon expansion, the polygons append, the
 # layer_kind append, and the active-layer switch.
+# Returns [center: Vector2, radius: float] for the initial triangle of a new layer.
+# Fits inside the active layer's bounding box at ~50 % scale so the new triangle
+# lands centred and visibly inside the current shape. In mirror mode only
+# left-side vertices (x ≤ mirror_axis_x) are considered, and the radius is
+# capped so the rightmost vertex stays left of the axis. Falls back to the
+# frame-size defaults when the active layer is empty.
+func _fit_center_radius_for_new_layer() -> Array:
+	var verts: PackedInt32Array = current_layer_verts()
+	if not verts.is_empty():
+		var pts: PackedVector2Array = current_polygon()
+		var min_x: float = INF
+		var max_x: float = -INF
+		var min_y: float = INF
+		var max_y: float = -INF
+		var count: int = 0
+		for vi in verts:
+			var p: Vector2 = pts[int(vi)]
+			if mirror_enabled and p.x > mirror_axis_x:
+				continue
+			if p.x < min_x:
+				min_x = p.x
+			if p.x > max_x:
+				max_x = p.x
+			if p.y < min_y:
+				min_y = p.y
+			if p.y > max_y:
+				max_y = p.y
+			count += 1
+		if count > 0:
+			var center := Vector2((min_x + max_x) * 0.5, (min_y + max_y) * 0.5)
+			var half_w: float = (max_x - min_x) * 0.5
+			var half_h: float = (max_y - min_y) * 0.5
+			# Circumradius that fits the equilateral triangle in the AABB at 50 % scale.
+			# Triangle width = r*sqrt(3), height = 1.5*r, so caps: r ≤ half_w/0.866, r ≤ half_h.
+			var r: float = minf(half_w / 0.866, half_h) * 0.5
+			if mirror_enabled:
+				# Keep rightmost vertex (center_x + r*sin60) left of the axis.
+				# Apply BEFORE the floor so the floor never overrides this cap.
+				r = minf(r, (mirror_axis_x - center.x) / 0.866 * 0.9)
+			r = maxf(r, 1.0)
+			return [center, r]
+	# Fallback: frame-based defaults.
+	var fb_center: Vector2
+	if mirror_enabled:
+		fb_center = Vector2(mirror_axis_x * 0.5, float(frame_size) * 0.5)
+	else:
+		fb_center = Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
+	var fb_r: float = maxf(8.0, float(frame_size) * 0.16667)
+	if mirror_enabled:
+		fb_r = minf(fb_r, mirror_axis_x * 0.5 / 0.866)
+	return [fb_center, fb_r]
+
+
+# Average color of the active layer's vertices, used to seed the initial
+# vertex colors of a freshly created layer so it renders opaque.
+# Falls back to current_default_color() when the layer has no colored vertices.
+func _average_active_layer_color() -> Color:
+	var verts: PackedInt32Array = current_layer_verts()
+	var colors: PackedColorArray = current_vertex_colors()
+	var sr := 0.0; var sg := 0.0; var sb := 0.0; var sa := 0.0
+	var cnt: int = 0
+	for vi in verts:
+		var idx: int = int(vi)
+		if idx < colors.size():
+			var c: Color = colors[idx]
+			sr += c.r; sg += c.g; sb += c.b; sa += c.a
+			cnt += 1
+	if cnt > 0:
+		return Color(sr / cnt, sg / cnt, sb / cnt, sa / cnt)
+	return current_default_color()
+
+
 func add_polygon_layer(center_override: Vector2 = Vector2.INF,
 		radius_override: float = -1.0) -> void:
 	if not has_target():
@@ -1216,18 +1288,9 @@ func add_polygon_layer(center_override: Vector2 = Vector2.INF,
 	var old_kind: PackedByteArray = layer_kind.duplicate()
 	var old_active: int = active_layer_index
 
-	var center: Vector2 = center_override
-	if center_override.x == INF:
-		if mirror_enabled:
-			center = Vector2(mirror_axis_x * 0.5, float(frame_size) * 0.5)
-		else:
-			center = Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
-	var r: float = radius_override
-	if r < 0.0:
-		r = max(8.0, float(frame_size) * 0.16667)
-		if mirror_enabled:
-			# Cap so the rightmost vertex (center_x + r*sin60) stays left of the axis.
-			r = min(r, mirror_axis_x * 0.5 / 0.866)
+	var fit: Array = _fit_center_radius_for_new_layer()
+	var center: Vector2 = center_override if center_override.x != INF else fit[0] as Vector2
+	var r: float = radius_override if radius_override >= 0.0 else fit[1] as float
 	var v0 := center + Vector2(0.0, -r)
 	var v1 := center + Vector2(r * 0.866, r * 0.5)
 	var v2 := center + Vector2(-r * 0.866, r * 0.5)
@@ -1237,6 +1300,13 @@ func add_polygon_layer(center_override: Vector2 = Vector2.INF,
 	new_polygon.push_back(v0)
 	new_polygon.push_back(v1)
 	new_polygon.push_back(v2)
+
+	var seed_color: Color = _average_active_layer_color()
+	var old_colors: PackedColorArray = current_vertex_colors()
+	var new_colors: PackedColorArray = old_colors.duplicate()
+	new_colors.push_back(seed_color)
+	new_colors.push_back(seed_color)
+	new_colors.push_back(seed_color)
 
 	var entry := PackedInt32Array()
 	entry.push_back(base)
@@ -1253,6 +1323,7 @@ func add_polygon_layer(center_override: Vector2 = Vector2.INF,
 	var action_name := "PolyPlus: Add Poly Layer"
 	ur.create_action(action_name)
 	stage_polygon_change(ur, new_polygon, old_polygon)
+	stage_vertex_colors_change(ur, new_colors, old_colors)
 	stage_polygons_change(ur, new_polygons, old_polygons, new_kind, old_kind)
 	ur.add_do_method(self, "_apply_layer_arrays_state", new_kind, new_active)
 	ur.add_undo_method(self, "_apply_layer_arrays_state", old_kind, old_active)
@@ -1286,17 +1357,9 @@ func add_blender_layer(center_override: Vector2 = Vector2.INF,
 		new_names.append(blender_layer_name(new_names.size()))
 	new_names.append("Blender %d" % (new_group + 1))
 
-	var center: Vector2 = center_override
-	if center_override.x == INF:
-		if mirror_enabled:
-			center = Vector2(mirror_axis_x * 0.5, float(frame_size) * 0.5)
-		else:
-			center = Vector2(float(frame_size) * 0.5, float(frame_size) * 0.5)
-	var r: float = radius_override
-	if r < 0.0:
-		r = max(8.0, float(frame_size) * 0.16667)
-		if mirror_enabled:
-			r = min(r, mirror_axis_x * 0.5 / 0.866)
+	var fit: Array = _fit_center_radius_for_new_layer()
+	var center: Vector2 = center_override if center_override.x != INF else fit[0] as Vector2
+	var r: float = radius_override if radius_override >= 0.0 else fit[1] as float
 	var v0 := center + Vector2(0.0, -r)
 	var v1 := center + Vector2(r * 0.866, r * 0.5)
 	var v2 := center + Vector2(-r * 0.866, r * 0.5)
@@ -1306,6 +1369,13 @@ func add_blender_layer(center_override: Vector2 = Vector2.INF,
 	new_polygon.push_back(v0)
 	new_polygon.push_back(v1)
 	new_polygon.push_back(v2)
+
+	var seed_color: Color = _average_active_layer_color()
+	var old_colors: PackedColorArray = current_vertex_colors()
+	var new_colors: PackedColorArray = old_colors.duplicate()
+	new_colors.push_back(seed_color)
+	new_colors.push_back(seed_color)
+	new_colors.push_back(seed_color)
 
 	var entry := PackedInt32Array([base, base + 1, base + 2])
 	var new_polygons: Array = old_polygons.duplicate(true)
@@ -1325,6 +1395,7 @@ func add_blender_layer(center_override: Vector2 = Vector2.INF,
 	ur.add_do_property(edited_resource, "blender_layer_names", new_names)
 	ur.add_undo_property(edited_resource, "blender_layer_names", old_names)
 	stage_polygon_change(ur, new_polygon, old_polygon)
+	stage_vertex_colors_change(ur, new_colors, old_colors)
 	stage_polygons_change(ur, new_polygons, old_polygons, new_kind, old_kind, false, new_groups)
 	ur.add_do_method(self, "_apply_layer_arrays_state", new_kind, new_active)
 	ur.add_undo_method(self, "_apply_layer_arrays_state", old_kind, old_active)
@@ -1449,11 +1520,56 @@ func rename_layer(layer_index: int, new_name: String) -> void:
 		ur.commit_action()
 
 
+# Swap two Blender layer groups (up/down reorder from the panel). The flat
+# polygon/kind arrays stay in place; only the group tags and display names swap.
+func reorder_blender_layer(from_group: int, to_group: int) -> void:
+	if not has_target():
+		return
+	var n: int = blender_layer_count()
+	if from_group == to_group or from_group < 0 or from_group >= n or to_group < 0 or to_group >= n:
+		return
+	# Swap group indices on every blender entry in the flat groups array.
+	var blender_count: int = (edited_resource.blender_layer as Array).size()
+	var old_groups: PackedInt32Array = edited_resource.blender_layer_groups.duplicate()
+	old_groups.resize(blender_count)  # fill any legacy short array with 0 (group 0)
+	var new_groups: PackedInt32Array = old_groups.duplicate()
+	for i in new_groups.size():
+		if new_groups[i] == from_group:
+			new_groups[i] = to_group
+		elif new_groups[i] == to_group:
+			new_groups[i] = from_group
+	# Swap names.
+	var old_names: Array[String] = []
+	for nm in edited_resource.blender_layer_names:
+		old_names.append(String(nm))
+	var new_names: Array[String] = old_names.duplicate()
+	while new_names.size() <= maxi(from_group, to_group):
+		new_names.append(blender_layer_name(new_names.size()))
+	var tmp: String = new_names[from_group]
+	new_names[from_group] = new_names[to_group]
+	new_names[to_group] = tmp
+	# Remap active layer if it was on one of the two groups.
+	var old_active: int = active_layer_index
+	var new_active: int = old_active
+	if old_active == blender_active_index(from_group):
+		new_active = blender_active_index(to_group)
+	elif old_active == blender_active_index(to_group):
+		new_active = blender_active_index(from_group)
+	var ur := undo_redo
+	ur.create_action("PolyPlus: Reorder Blender Layer")
+	ur.add_do_property(edited_resource, "blender_layer_names", new_names)
+	ur.add_undo_property(edited_resource, "blender_layer_names", old_names)
+	ur.add_do_property(edited_resource, "blender_layer_groups", new_groups)
+	ur.add_undo_property(edited_resource, "blender_layer_groups", old_groups)
+	ur.add_do_method(self, "_apply_layer_arrays_state", layer_kind.duplicate(), new_active)
+	ur.add_undo_method(self, "_apply_layer_arrays_state", layer_kind.duplicate(), old_active)
+	ur.commit_action()
+
+
 # Reorder a Polygon layer entry in the flat polygons array. Drops `from_flat_idx`
 # before `to_flat_idx` (or after it when `after` is true — the panel sets this
 # from which half of the target row the cursor was over). Both indices must
-# point to LAYER_KIND_POLYGON entries; Blender entries always render first and
-# aren't reorderable from the panel.
+# point to LAYER_KIND_POLYGON entries.
 func reorder_polygon_layer(from_flat_idx: int, to_flat_idx: int, after: bool = false) -> void:
 	if not has_target():
 		return
