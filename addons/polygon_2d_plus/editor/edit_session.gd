@@ -249,6 +249,14 @@ func is_debug_recording() -> bool:
 	return debug_recorder != null and debug_recorder.is_recording()
 
 
+# Forward a lightweight interaction event (LMB press, etc.) to the recorder when
+# recording. Captures clicks / selection that don't commit an undo action and so
+# leave no snapshot of their own.
+func debug_log_interaction(kind: String, data: Dictionary) -> void:
+	if debug_recorder != null and debug_recorder.is_recording():
+		debug_recorder.log_interaction(kind, data)
+
+
 func set_debug_recording_enabled(enabled: bool) -> bool:
 	if enabled == is_debug_recording():
 		return enabled

@@ -15,8 +15,11 @@ extends RefCounted
 #     action_name; labeled "(undo)" / "(redo)" based on the UndoRedo
 #     version delta.
 #
-# Hover / mode / selection / snap / preview / paint-color / recent-colors
-# events are intentionally NOT recorded — they don't change persisted art.
+# Hover / mode / snap / preview / paint-color / recent-colors events are not
+# recorded — they don't change persisted art. Two non-mutating events ARE logged
+# as lightweight "interaction" lines (no art payload): LMB presses (via
+# EditSession.debug_log_interaction from canvas_view) and active-layer switches
+# (HINT_ACTIVE_LAYER) — both are key context for selection bugs.
 #
 # Defensive shut-offs (stop() with a reason line written before close):
 #   - art swap (EditSession.set_resource called while recording)
@@ -136,6 +139,24 @@ func _on_state_changed(hint: StringName) -> void:
 	# would just duplicate the snapshot.
 	if hint == &"polygon_mutated":
 		_record_mutation()
+	elif hint == &"active_layer":
+		# Active-layer switches don't mutate the art (no snapshot), but they're
+		# essential context for selection bugs — log them as interactions.
+		log_interaction("active_layer", {
+			"active_layer_index": _session.active_layer_index,
+			"edit_mode": _session.edit_mode,
+		})
+
+
+# Append a lightweight, non-snapshot interaction line (LMB press, layer switch,
+# etc.). Unlike snapshots these don't carry the full art — just the fields the
+# caller passes plus an "interaction" event tag.
+func log_interaction(kind: String, data: Dictionary) -> void:
+	if _file == null:
+		return
+	var entry: Dictionary = {"event": "interaction", "kind": kind}
+	entry.merge(data)
+	_write_entry(entry)
 
 
 func _record_mutation() -> void:
@@ -225,6 +246,7 @@ func _build_header(art_name: String) -> Dictionary:
 		"events": {
 			"header": "This object — exactly one, first line.",
 			"snapshot": "A captured state. Fields: action (string), art (dict matching art_schema), session (dict matching session_schema).",
+			"interaction": "A non-mutating user interaction that leaves no art snapshot (clicks, layer switches). Fields: kind + kind-specific data. kind='lmb_press': edit_mode, active_layer_index, screen [x,y], world [x,y], hit_any_layer (hit index ignoring layers, -1 if none), hit_any_owner_layer (which layer owned that hit), hit_active_only (hit index restricted to the active layer; this is what actually gets selected, -1 if none), active_layer_verts (the active layer's vertex indices), outcome ('select' or 'marquee_or_clear'). kind='active_layer': active_layer_index, edit_mode. To debug a 'click selected nothing' report: find the lmb_press; if hit_active_only is -1 but hit_any_layer >= 0, the cursor was over hit_any_owner_layer, not the active layer.",
 			"stopped": "Last line of a clean recording. Fields: reason — one of 'user_toggle', 'resource_swap', 'resource_cleared', 'size_cap'.",
 		},
 	}

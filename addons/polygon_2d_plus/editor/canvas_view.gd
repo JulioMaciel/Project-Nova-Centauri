@@ -787,10 +787,6 @@ func _draw_face_highlights() -> void:
 		return
 	var pts: PackedVector2Array = _session.current_polygon()
 	var face_count: int = _session.face_count()
-	# Selection is intrinsically active-layer only (per-mode selections clear
-	# on layer switch). Hover previews any face under the cursor regardless
-	# of layer — clicking it switches the active layer and then selects it,
-	# so previewing the target across layers is the correct affordance.
 	var mirror_on: bool = _session.mirror_enabled
 	var axis_x: float = _session.mirror_axis_x
 	for f in face_count:
@@ -889,11 +885,8 @@ func _draw_edges() -> void:
 		var is_right_edge: bool = mirror_on \
 				and MirrorNormalize.side_of(pts[ep.x].x, axis_x) > 0 \
 				and MirrorNormalize.side_of(pts[ep.y].x, axis_x) > 0
-		# Selection / hover overlays always render (so a grabbed edge stays
-		# visible even when the global show toggle is off). Hover previews
-		# any edge under the cursor — clicking a non-active edge switches
-		# the active layer and then selects it, so the preview must be
-		# visible across layers.
+		# Selection / hover overlays always render so a grabbed edge stays
+		# visible even when the global show toggle is off.
 		if sel_edges.has(e) and not is_right_edge:
 			draw_line(a, b, select_color, select_width)
 		elif hov_edge == e and not is_right_edge:
@@ -966,8 +959,6 @@ func _draw_vertices() -> void:
 		if not on_active and not is_sel:
 			color = Color(color.r, color.g, color.b, color.a * 0.35)
 		var radius := base_radius + (2.0 if is_sel else 0.0)
-		# Hover ring renders on any layer's vertex — clicking previews into
-		# a layer-switch + select, so the preview affordance is cross-layer.
 		if is_hov:
 			draw_circle(p, radius + 3.0, hover_color, false)
 		draw_circle(p, radius, color)
@@ -1086,8 +1077,9 @@ func _marquee_hits() -> PackedInt32Array:
 	match _session.edit_mode:
 		MODE_VERTEX:
 			for i in pts.size():
-				# Mirror Mode: right-half verts aren't selectable.
 				if mirror_on and MirrorNormalize.side_of(pts[i].x, axis_x) > 0:
+					continue
+				if not _hit_on_active_layer(i, MODE_VERTEX):
 					continue
 				if rect.has_point(_view.world_to_screen(pts[i])):
 					hits.push_back(i)
@@ -1098,6 +1090,8 @@ func _marquee_hits() -> PackedInt32Array:
 				if mirror_on and MirrorNormalize.side_of(pts[ep.x].x, axis_x) > 0 \
 						and MirrorNormalize.side_of(pts[ep.y].x, axis_x) > 0:
 					continue
+				if not _hit_on_active_layer(e, MODE_EDGE):
+					continue
 				if rect.has_point(_view.world_to_screen(pts[ep.x])) and rect.has_point(_view.world_to_screen(pts[ep.y])):
 					hits.push_back(e)
 		MODE_FACE:
@@ -1107,6 +1101,8 @@ func _marquee_hits() -> PackedInt32Array:
 				if mirror_on and MirrorNormalize.side_of(pts[fi.x].x, axis_x) > 0 \
 						and MirrorNormalize.side_of(pts[fi.y].x, axis_x) > 0 \
 						and MirrorNormalize.side_of(pts[fi.z].x, axis_x) > 0:
+					continue
+				if not _hit_on_active_layer(f, MODE_FACE):
 					continue
 				if (rect.has_point(_view.world_to_screen(pts[fi.x]))
 					and rect.has_point(_view.world_to_screen(pts[fi.y]))
@@ -1575,40 +1571,88 @@ func _on_lmb_press(pos: Vector2, shift: bool) -> void:
 		_pressed_layer = _layer_under_cursor(pos)
 		queue_redraw()
 		return
-	_pressed_index = _hit_tester.hit_test_for_mode(pos)
-	# Click-to-switch: if the hit element belongs to a non-active layer, switch
-	# the active layer first for tool context. The switch no longer clears the
-	# selection, so Shift accumulates across layers — the release path then adds
-	# (Shift) or replaces (plain) via toggle_in_selection.
-	if _pressed_index >= 0:
-		var target_layer: int = _layer_index_for_hit(_pressed_index)
-		if target_layer != _session.active_layer_index:
-			_session.set_active_layer(target_layer)
+	# Active-only pick: only the active layer's elements are selectable. A click
+	# that lands on another layer's element (even one stacked above an active one)
+	# misses and arms the marquee. Switch layers via the LAYERS panel.
+	_pressed_index = _hit_tester.hit_test_for_mode(pos, true)
+	_debug_log_press(pos)
 	if _pressed_index < 0:
 		_marquee.arm(pos, shift, _session.current_selection())
 	queue_redraw()
 
 
-# Resolves the canonical layer index (blender group) that owns the element
-# returned by the hit tester. Defaults to the current active layer as a safe fallback.
-# (internal comment)
-# provenance can't be resolved.
-func _layer_index_for_hit(hit_idx: int) -> int:
-	if _session == null:
-		return EditSession.ACTIVE_LAYER_BLENDER
+# True when element `idx` (interpreted per `mode`) belongs to the active layer.
+# Built on active-layer vertex membership (current_layer_verts). An edge or face
+# counts as active only when ALL of its vertices are active-layer verts. Gates
+# click, hover, and marquee so cursor selection only ever touches the current
+# layer's elements.
+func _hit_on_active_layer(idx: int, mode: int) -> bool:
+	if _session == null or idx < 0:
+		return false
+	var active_verts: PackedInt32Array = _session.current_layer_verts()
+	if active_verts.is_empty():
+		return false
+	match mode:
+		MODE_EDGE:
+			var ep: Vector2i = _session.edge_endpoints(idx)
+			return _verts_has(active_verts, ep.x) and _verts_has(active_verts, ep.y)
+		MODE_FACE:
+			var fi: Vector3i = _session.face_indices(idx)
+			return _verts_has(active_verts, fi.x) and _verts_has(active_verts, fi.y) \
+					and _verts_has(active_verts, fi.z)
+		_:
+			return _verts_has(active_verts, idx)
+
+
+# bsearch membership test for a sorted PackedInt32Array (current_layer_verts is
+# always sorted ascending).
+static func _verts_has(sorted: PackedInt32Array, v: int) -> bool:
+	if v < 0:
+		return false
+	var p: int = sorted.bsearch(v)
+	return p < sorted.size() and sorted[p] == v
+
+
+# Canonical layer index owning an unrestricted hit-test result. Telemetry only —
+# lets the debug log show which layer a "missed" click actually landed on.
+func _layer_of_hit(hit_idx: int) -> int:
+	if _session == null or hit_idx < 0:
+		return EditSession.NO_LAYER_HOVER
 	var entry_idx: int = -1
 	match _session.edit_mode:
-		MODE_VERTEX:
-			var owners: Array = _session.layers_for_vertex(hit_idx)
-			if not owners.is_empty():
-				entry_idx = int(owners[0])
 		MODE_EDGE:
 			entry_idx = _session.layer_for_edge(hit_idx)
 		MODE_FACE:
 			entry_idx = _session.layer_for_face(hit_idx)
+		_:
+			var owners: Array = _session.layers_for_vertex(hit_idx)
+			if not owners.is_empty():
+				entry_idx = int(owners[0])
 	if entry_idx < 0:
-		return _session.active_layer_index
+		return EditSession.NO_LAYER_HOVER
 	return _session.entry_to_layer_index(entry_idx)
+
+
+# Records an LMB press for the debug recorder: the active-only pick result next
+# to the unrestricted (any-layer) hit and its owning layer, so a "click did
+# nothing" report shows whether anything was under the cursor and which layer
+# owned it. No-op unless Debug Mode is recording.
+func _debug_log_press(screen_pos: Vector2) -> void:
+	if _session == null or not _session.is_debug_recording():
+		return
+	var any_hit: int = _hit_tester.hit_test_for_mode(screen_pos, false)
+	var world: Vector2 = _view.screen_to_world(screen_pos)
+	_session.debug_log_interaction("lmb_press", {
+		"edit_mode": _session.edit_mode,
+		"active_layer_index": _session.active_layer_index,
+		"screen": [screen_pos.x, screen_pos.y],
+		"world": [world.x, world.y],
+		"hit_any_layer": any_hit,
+		"hit_any_owner_layer": _layer_of_hit(any_hit),
+		"hit_active_only": _pressed_index,
+		"active_layer_verts": Array(_session.current_layer_verts()),
+		"outcome": "select" if _pressed_index >= 0 else "marquee_or_clear",
+	})
 
 
 # Layer mode: resolve the canonical layer index under the cursor. Tries a face
@@ -1809,15 +1853,15 @@ func _update_hover(pos: Vector2) -> void:
 		return
 	match _session.edit_mode:
 		MODE_VERTEX:
-			_session.set_hovered_vertex(_filter_hidden_vertex(_hit_tester.hit_test_vertex(pos)))
+			_session.set_hovered_vertex(_hit_tester.hit_test_vertex(pos, true))
 			_session.set_hovered_edge(-1)
 			_session.set_hovered_face(-1)
 		MODE_EDGE:
-			_session.set_hovered_edge(_filter_hidden_edge(_hit_tester.hit_test_edge(pos)))
+			_session.set_hovered_edge(_hit_tester.hit_test_edge(pos, true))
 			_session.set_hovered_vertex(-1)
 			_session.set_hovered_face(-1)
 		MODE_FACE:
-			_session.set_hovered_face(_filter_hidden_face(_hit_tester.hit_test_face(pos)))
+			_session.set_hovered_face(_hit_tester.hit_test_face(pos, true))
 			_session.set_hovered_vertex(-1)
 			_session.set_hovered_edge(-1)
 		MODE_LAYER:

@@ -31,15 +31,21 @@ func bind(session: RefCounted, view: CanvasViewState) -> void:
 	invalidate()
 
 
-func hit_test_vertex(screen_pos: Vector2) -> int:
+# `active_only` restricts the search to elements of the active layer. Selection
+# and hover pass true so a pick never lands on another layer's element that
+# merely happens to sit under the cursor (e.g. the body face beneath the eye).
+func hit_test_vertex(screen_pos: Vector2, active_only: bool = false) -> int:
 	if _session == null or not _session.has_target():
 		return -1
 	var pts: PackedVector2Array = _session.current_polygon()
 	var mirror_on: bool = _session.mirror_enabled
 	var axis_x: float = _session.mirror_axis_x
+	var active: PackedInt32Array = _session.current_layer_verts() if active_only else PackedInt32Array()
 	var best := -1
 	var best_dist := VERTEX_HIT_RADIUS_PX
 	for i in pts.size():
+		if active_only and not _sorted_has(active, i):
+			continue
 		# Mirror Mode: only the left half + on-axis verts are clickable.
 		if mirror_on and MirrorNormalize.side_of(pts[i].x, axis_x) > 0:
 			continue
@@ -51,7 +57,7 @@ func hit_test_vertex(screen_pos: Vector2) -> int:
 	return best
 
 
-func hit_test_edge(screen_pos: Vector2) -> int:
+func hit_test_edge(screen_pos: Vector2, active_only: bool = false) -> int:
 	# Hit-testing is independent of the global show-edges toggle: edge mode
 	# users are actively reaching for edges, so they remain clickable even
 	# when the visual lines are hidden.
@@ -60,11 +66,15 @@ func hit_test_edge(screen_pos: Vector2) -> int:
 	var pts: PackedVector2Array = _session.current_polygon()
 	var mirror_on: bool = _session.mirror_enabled
 	var axis_x: float = _session.mirror_axis_x
+	var active: PackedInt32Array = _session.current_layer_verts() if active_only else PackedInt32Array()
 	var best := -1
 	var best_dist := EDGE_HIT_RADIUS_PX
 	var ec: int = _session.edge_count()
 	for e in ec:
 		var ep: Vector2i = _session.edge_endpoints(e)
+		# Active-layer pick: both endpoints must belong to the active layer.
+		if active_only and not (_sorted_has(active, ep.x) and _sorted_has(active, ep.y)):
+			continue
 		# Mirror Mode: skip edges whose both endpoints sit on the right half.
 		if mirror_on and _is_pure_right_segment(pts[ep.x], pts[ep.y], axis_x):
 			continue
@@ -77,15 +87,21 @@ func hit_test_edge(screen_pos: Vector2) -> int:
 	return best
 
 
-func hit_test_face(screen_pos: Vector2) -> int:
+func hit_test_face(screen_pos: Vector2, active_only: bool = false) -> int:
 	if _session == null or not _session.has_target():
 		return -1
 	var pts: PackedVector2Array = _session.current_polygon()
 	var mirror_on: bool = _session.mirror_enabled
 	var axis_x: float = _session.mirror_axis_x
+	var active: PackedInt32Array = _session.current_layer_verts() if active_only else PackedInt32Array()
 	var fc: int = _session.face_count()
 	for f in fc:
 		var fi: Vector3i = _session.face_indices(f)
+		# Active-layer pick: all three corners must belong to the active layer,
+		# so a non-active face stacked above an active one is skipped instead of
+		# stealing the hit.
+		if active_only and not (_sorted_has(active, fi.x) and _sorted_has(active, fi.y) and _sorted_has(active, fi.z)):
+			continue
 		# Mirror Mode: skip faces whose three corners are all on the right.
 		if mirror_on and _is_pure_right_triangle(pts[fi.x], pts[fi.y], pts[fi.z], axis_x):
 			continue
@@ -95,6 +111,14 @@ func hit_test_face(screen_pos: Vector2) -> int:
 		if Geometry2D.is_point_in_polygon(screen_pos, PackedVector2Array([a, b, c])):
 			return f
 	return -1
+
+
+# Membership test for a sorted PackedInt32Array (current_layer_verts is sorted).
+static func _sorted_has(sorted: PackedInt32Array, v: int) -> bool:
+	if v < 0:
+		return false
+	var p: int = sorted.bsearch(v)
+	return p < sorted.size() and sorted[p] == v
 
 
 static func _is_pure_right_segment(a: Vector2, b: Vector2, axis_x: float) -> bool:
@@ -107,18 +131,23 @@ static func _is_pure_right_triangle(a: Vector2, b: Vector2, c: Vector2, axis_x: 
 			and MirrorNormalize.side_of(c.x, axis_x) > 0
 
 
-func hit_test_for_mode(screen_pos: Vector2) -> int:
-	if screen_pos.distance_squared_to(_cache_pos) < 1.0:
+func hit_test_for_mode(screen_pos: Vector2, active_only: bool = false) -> int:
+	# The 1-frame cache only serves the unrestricted (any-layer) query so an
+	# active-only pick can't poison it (or read a stale any-layer result).
+	if not active_only and screen_pos.distance_squared_to(_cache_pos) < 1.0:
 		return _cache_result
-	_cache_pos = screen_pos
+	var result: int
 	match _session.edit_mode:
 		MODE_EDGE:
-			_cache_result = hit_test_edge(screen_pos)
+			result = hit_test_edge(screen_pos, active_only)
 		MODE_FACE:
-			_cache_result = hit_test_face(screen_pos)
+			result = hit_test_face(screen_pos, active_only)
 		_:
-			_cache_result = hit_test_vertex(screen_pos)
-	return _cache_result
+			result = hit_test_vertex(screen_pos, active_only)
+	if not active_only:
+		_cache_pos = screen_pos
+		_cache_result = result
+	return result
 
 
 func invalidate() -> void:
