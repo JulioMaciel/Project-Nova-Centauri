@@ -18,7 +18,6 @@ const PREVIEW_TRI_E := 2
 const PREVIEW_CUT := 3
 const PREVIEW_PAINT := 4
 const PREVIEW_PAINT_AVG := 5
-const PREVIEW_TRI_POLY := 7
 
 const PANEL_BG := Color(0.13, 0.13, 0.16, 0.92)
 const PANEL_BORDER := Color(0.0, 0.0, 0.0, 1.0)
@@ -38,7 +37,7 @@ var mode_buttons: Dictionary = {}
 var mode_button_group: ButtonGroup = null
 var preview_buttons: Dictionary = {}
 var action_buttons: Array[Button] = []
-var edge_insert_button: Button = null
+var expand_shape_button: Button = null
 var pair_vertices_button: Button = null
 var ribbon_picker: ColorPickerButton = null
 
@@ -113,10 +112,6 @@ func refresh_mode() -> void:
 
 
 func refresh_tools() -> void:
-	# Buttons stay enabled regardless of mode / active layer; clicking a
-	# button whose op requires a different mode or layer switches the
-	# session into that context first (see main_screen.gd `_ensure_context`
-	# and edit_session.gd `set_preview_mode`). Only "no target" disables.
 	if _session == null:
 		for b in action_buttons:
 			b.disabled = true
@@ -125,35 +120,16 @@ func refresh_tools() -> void:
 		return
 	var has_target: bool = _session.has_target()
 	var on_blender: bool = has_target and _session.is_triangle_bag()
-	# Cross-layer selection: disable layer-exclusive ops when the selection
-	# carries the opposite kind (Blender ops off if any Polygon element is
-	# selected, and vice-versa). Single-kind / empty selection leaves them on.
-	var kinds: Vector2i = _session.selection_layer_kinds()
-	var sel_has_blender: bool = kinds.x != 0
-	var sel_has_polygon: bool = kinds.y != 0
-	# Blender-exclusive preview tools (Add / Stitch / Slice) — also off when a
-	# Polygon element is in the selection. Stitch additionally needs Blender active.
-	_set_preview_button(PREVIEW_TRI, has_target and not sel_has_polygon, _session.preview_mode == PREVIEW_TRI)
-	_set_preview_button(PREVIEW_TRI_POLY, has_target, _session.preview_mode == PREVIEW_TRI_POLY)
-	_set_preview_button(PREVIEW_TRI_E, on_blender and not sel_has_polygon, _session.preview_mode == PREVIEW_TRI_E)
-	_set_preview_button(PREVIEW_CUT, has_target and not sel_has_polygon, _session.preview_mode == PREVIEW_CUT)
+	_set_preview_button(PREVIEW_TRI, has_target, _session.preview_mode == PREVIEW_TRI)
+	_set_preview_button(PREVIEW_TRI_E, on_blender, _session.preview_mode == PREVIEW_TRI_E)
+	_set_preview_button(PREVIEW_CUT, has_target, _session.preview_mode == PREVIEW_CUT)
 	_set_preview_button(PREVIEW_PAINT, has_target, _session.preview_mode == PREVIEW_PAINT)
 	_set_preview_button(PREVIEW_PAINT_AVG, has_target, _session.preview_mode == PREVIEW_PAINT_AVG)
 	_set_preview_button(EditSession.PREVIEW_SUBDIVIDE, has_target, _session.preview_mode == EditSession.PREVIEW_SUBDIVIDE)
+	_set_preview_button(EditSession.PREVIEW_EXPAND_SHAPE, has_target, _session.preview_mode == EditSession.PREVIEW_EXPAND_SHAPE)
 
-	# Exclusive action tools, gated by the opposite kind being present.
-	const BLENDER_EXCL := ["triangle_cut", "detach_faces", "fill_v", "fill_e", "split"]
-	const POLYGON_EXCL := ["create_edge", "insert"]
 	for b in action_buttons:
-		var disabled: bool = not has_target
-		var tool_id: String = String(b.get_meta("tool", ""))
-		if sel_has_polygon and tool_id in BLENDER_EXCL:
-			disabled = true
-		if sel_has_blender and tool_id in POLYGON_EXCL:
-			disabled = true
-		b.disabled = disabled
-	if edge_insert_button != null:
-		edge_insert_button.set_pressed_no_signal(_session.poly_edge_insert_enabled)
+		b.disabled = not has_target
 	if pair_vertices_button != null:
 		var sel: PackedInt32Array = _session.selected_vertices
 		var can_use: bool = has_target and sel.size() >= 2
@@ -169,8 +145,6 @@ func refresh_tools() -> void:
 func refresh_layers() -> void:
 	if layers_list == null:
 		return
-	# Detach synchronously (not just queue_free) so the deferred auto-height
-	# resize doesn't measure stale rows still pending deletion.
 	for child in layers_list.get_children():
 		layers_list.remove_child(child)
 		child.queue_free()
@@ -180,40 +154,29 @@ func refresh_layers() -> void:
 		_resize_right_island_to_content.call_deferred()
 		return
 	var polys: Array = _session.current_polygons()
-	# One row per Blender layer (group), each owning the triangles tagged with
-	# that group.
 	var group_count: int = _session.blender_layer_count()
 	for g in group_count:
-		var blender_count := 0
-		var blender_verts := {}
+		var tri_count := 0
+		var vert_set: Dictionary = {}
 		for i in polys.size():
-			if i >= _session.layer_kind.size() or _session.layer_kind[i] != EditSession.LAYER_KIND_BLENDER:
-				continue
 			if _session.is_mirror_entry(i):
 				continue
 			if _session.group_of_entry(i) != g:
 				continue
-			blender_count += 1
+			tri_count += 1
 			for vi in polys[i] as PackedInt32Array:
-				blender_verts[vi] = true
+				vert_set[vi] = true
 		var b_idx: int = EditSession.blender_active_index(g)
 		layers_list.add_child(_make_layer_row(b_idx, _session.blender_layer_name(g),
-				"%d tris - %d verts" % [blender_count, blender_verts.size()], -1, -1, -1, group_count))
-	# One row per Polygon layer.
-	var poly_indices: Array[int] = []
-	for i in polys.size():
-		if i >= _session.layer_kind.size() or _session.layer_kind[i] != EditSession.LAYER_KIND_POLYGON:
-			continue
-		if _session.is_mirror_entry(i):
-			continue
-		poly_indices.append(i)
-	for p in poly_indices.size():
-		var i: int = poly_indices[p]
-		var prev_idx: int = poly_indices[p - 1] if p > 0 else -1
-		var next_idx: int = poly_indices[p + 1] if p < poly_indices.size() - 1 else -1
-		var entry: PackedInt32Array = polys[i] as PackedInt32Array
-		layers_list.add_child(_make_layer_row(i, _session.polygon_layer_name(i),
-				"%d verts" % entry.size(), p, prev_idx, next_idx))
+				"%d tris - %d verts" % [tri_count, vert_set.size()], group_count))
+	var add_btn := Button.new()
+	add_btn.text = "+ Add Layer"
+	add_btn.flat = true
+	add_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	add_btn.custom_minimum_size = Vector2(0, 28)
+	add_btn.tooltip_text = "Add a new layer"
+	add_btn.pressed.connect(func() -> void: _host.call("_on_new_layer_pressed"))
+	layers_list.add_child(add_btn)
 	_resize_right_island_to_content.call_deferred()
 
 
@@ -291,7 +254,7 @@ func _build_region_section(art: Resource) -> void:
 	if ctx.is_empty():
 		return
 	regions_inspector.add_child(_heading("LAYER ROLE  ·  %s" % ctx.name))
-	var region = art.find_region(int(ctx.kind), String(ctx.name))
+	var region = art.find_region(String(ctx.name))
 	var cur: String = region.role_name if region != null else ""
 	var names: PackedStringArray = art.role_names()
 	var opt := OptionButton.new()
@@ -321,7 +284,7 @@ func _build_region_section(art: Resource) -> void:
 # bake into the render mesh and preview filled in the canvas; see PolyLayerBorder.
 func _build_border_section(art: Resource, ctx: Dictionary) -> void:
 	regions_inspector.add_child(_heading("LAYER BORDER"))
-	var b = art.find_layer_border(int(ctx.kind), String(ctx.name))
+	var b = art.find_layer_border(String(ctx.name))
 	var enabled: bool = b != null and b.enabled
 	var width: float = b.width if b != null else 2.0
 	var color: Color = b.color if b != null else Color.BLACK
@@ -355,7 +318,7 @@ func _build_border_section(art: Resource, ctx: Dictionary) -> void:
 	if enabled:
 		var tris := CheckBox.new()
 		tris.text = "Show triangles (editor)"
-		tris.button_pressed = _session.is_border_tris_shown(int(ctx.kind), String(ctx.name))
+		tris.button_pressed = _session.is_border_tris_shown(0, String(ctx.name))
 		tris.tooltip_text = "Draw the border's triangle edges on the canvas (editor only — not rendered)"
 		tris.toggled.connect(_on_layer_border_show_tris.bind(ctx))
 		regions_inspector.add_child(tris)
@@ -422,11 +385,8 @@ func _rule_color_picker(role_name: String, slot: String, index: int, value: Colo
 func _active_layer_ctx() -> Dictionary:
 	if _session == null or not _session.has_target():
 		return {}
-	if _session.active_layer_index < 0:
-		var g: int = _session.active_blender_group()
-		return { "kind": PolyRegion.LAYER_KIND_BLENDER, "name": _session.blender_layer_name(g) }
-	return { "kind": PolyRegion.LAYER_KIND_POLYGON,
-		"name": _session.polygon_layer_name(_session.active_layer_index) }
+	var g: int = _session.active_blender_group()
+	return { "name": _session.blender_layer_name(g) }
 
 
 func _role_rule(role_name: String):
@@ -466,7 +426,7 @@ func _on_role_renamed(new_name: String, old_name: String) -> void:
 
 func _on_layer_role_selected(idx: int, ctx: Dictionary, names: PackedStringArray) -> void:
 	var role_name := "" if idx <= 0 else String(names[idx - 1])
-	_session.edited_resource.set_region_role(int(ctx.kind), String(ctx.name), role_name)
+	_session.edited_resource.set_region_role(String(ctx.name), role_name)
 	_persist(true)
 
 
@@ -516,26 +476,24 @@ func _on_rule_color_changed(c: Color, role_name: String, slot: String, index: in
 
 
 func _on_layer_border_enabled(pressed: bool, ctx: Dictionary) -> void:
-	_session.edited_resource.ensure_layer_border(int(ctx.kind), String(ctx.name)).enabled = pressed
-	_session.state_changed.emit(EditSession.HINT_LAYER_BORDERS)   # live canvas redraw
-	_persist(true)   # refresh: greys/un-greys the width + colour controls
+	_session.edited_resource.ensure_layer_border(String(ctx.name)).enabled = pressed
+	_session.state_changed.emit(EditSession.HINT_LAYER_BORDERS)
+	_persist(true)
 
 
 func _on_layer_border_width(value: float, ctx: Dictionary) -> void:
-	_session.edited_resource.ensure_layer_border(int(ctx.kind), String(ctx.name)).width = value
+	_session.edited_resource.ensure_layer_border(String(ctx.name)).width = value
 	_session.state_changed.emit(EditSession.HINT_LAYER_BORDERS)
 	_persist(false)
 
 
 func _on_layer_border_color(c: Color, ctx: Dictionary) -> void:
-	# Live-edit in memory; persist once on popup close (mirrors the rule pickers).
-	_session.edited_resource.ensure_layer_border(int(ctx.kind), String(ctx.name)).color = c
+	_session.edited_resource.ensure_layer_border(String(ctx.name)).color = c
 	_session.state_changed.emit(EditSession.HINT_LAYER_BORDERS)
 
 
 func _on_layer_border_show_tris(pressed: bool, ctx: Dictionary) -> void:
-	# Editor-only debug overlay — session state, not persisted to the art.
-	_session.set_border_tris_shown(int(ctx.kind), String(ctx.name), pressed)
+	_session.set_border_tris_shown(0, String(ctx.name), pressed)
 
 
 func _on_region_persist_only() -> void:
@@ -624,23 +582,22 @@ func _build_left_island(canvas_stack: Control) -> void:
 	_tools_box = VBoxContainer.new()
 	_tools_box.add_theme_constant_override("separation", 6)
 	box.add_child(_tools_box)
-	_add_preview_tool(PREVIEW_TRI, "AutoTriangle", "Add Triangle", "Drop a new triangle into the Blender layer — LMB to commit, wheel to resize (T)")
-	_add_preview_tool(PREVIEW_TRI_POLY, "Polygon2D", "New Poly", "Create a new Polygon layer seeded with an equilateral triangle")
+	_add_preview_tool(PREVIEW_TRI, "AutoTriangle", "Add Triangle", "Drop a new triangle into the active layer — LMB to commit, wheel to resize (T)")
 	_add_preview_tool(PREVIEW_TRI_E, "EditorHandleAdd", "Stitch Triangle", "Stitch a triangle onto an existing edge — hover an edge, LMB to commit (Y)")
-	_add_preview_tool(PREVIEW_CUT, "ActionCut", "Slice Triangle", "Slice a Blender-layer triangle in two — wheel to adjust the split, LMB to commit (X)")
+	_add_preview_tool(PREVIEW_CUT, "ActionCut", "Slice Triangle", "Slice a triangle in two — wheel to adjust the split, LMB to commit (X)")
 	_tools_box.add_child(HSeparator.new())
 	_add_preview_tool(PREVIEW_PAINT, "Paint", "Paint", "Paint vertices with the active color — LMB to commit (P)")
 	_add_preview_tool(PREVIEW_PAINT_AVG, "Blend", "Blend", "Recolor a vertex with the average color of its neighbors")
 	_add_preview_tool(EditSession.PREVIEW_SUBDIVIDE, "CurveEdit", "Subdivide", "Insert a vertex at the midpoint of each selected edge (S)")
+	expand_shape_button = _add_preview_tool(EditSession.PREVIEW_EXPAND_SHAPE, "EditorHandleAdd", "Expand Shape", "Hover a boundary edge, LMB inserts a vertex and starts a drag to expand the shape")
 	_tools_box.add_child(HSeparator.new())
 	_add_action_tool("lock", "Lock", "Lock", "Lock selected vertices so drag and nudge can't move them (L)", Callable(_host, "_on_lock_toggle_pressed"))
 	_add_action_tool("merge", "ToolConnect", "Merge", "Merge selected vertices into a single vertex (M)", Callable(_host, "_on_merge_pressed"))
-	_add_action_tool("split", "EditAddRemove", "Split", "Duplicate selected vertices to split them apart (Blender layer only)", Callable(_host, "_on_split_pressed"))
+	_add_action_tool("split", "EditAddRemove", "Split", "Duplicate selected vertices to split them apart", Callable(_host, "_on_split_pressed"))
 	_add_action_tool("fill_v", "OneWayTile", "Fill (Verts)", "Create a triangle from 3 selected vertices", Callable(_host, "_on_fill_v_pressed"))
 	_add_action_tool("fill_e", "Bucket", "Fill (Edges)", "Create a triangle from 2 selected edges (the third vertex is inferred)", Callable(_host, "_on_fill_e_pressed"))
-	_add_action_tool("create_edge", "ToolConnect", "Connect", "Cut a Polygon layer with a chord between 2 selected vertices", Callable(_host, "_on_create_edge_pressed"))
 	pair_vertices_button = _add_action_tool("pair_verts", "BoneAttachment2D", "Pair Verts", "Pair the selected vertices so moving any one moves all the others (toggle)", Callable(_host, "_on_pair_vertices_pressed"))
-	edge_insert_button = _add_action_tool("insert", "EditorHandleAdd", "Insert Vert", "Hover an edge of the active Polygon layer to ghost a new vertex; LMB inserts it", Callable(_host, "_on_edge_insert_toggled"), true)
+	_add_action_tool("triangulate", "AutoTriangle", "Triangulate Layer", "Re-triangulate the active layer from its boundary — requires uniform vertex color", Callable(_host, "_on_triangulate_pressed"))
 	_add_action_tool("triangle_cut", "ToolTriangle", "Extract Triangle", "Detach selected triangles so they no longer share vertices", Callable(_host, "_on_triangle_cut_pressed"))
 	_add_action_tool("detach_faces", "Unlink", "Rip Faces", "Detach selected faces by duplicating only vertices shared with unselected triangles", Callable(_host, "_on_detach_faces_pressed"))
 
@@ -661,21 +618,7 @@ func _build_right_island(canvas_stack: Control) -> void:
 	box.add_theme_constant_override("separation", 12)
 	right_island.add_child(box)
 
-	var header := HBoxContainer.new()
-	box.add_child(header)
-	header.add_child(_heading("LAYERS"))
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header.add_child(spacer)
-	var add_btn := MenuButton.new()
-	add_btn.text = "+"
-	add_btn.tooltip_text = "Add a new layer"
-	add_btn.custom_minimum_size = Vector2(28, 24)
-	var add_popup := add_btn.get_popup()
-	add_popup.add_item("New Blender Layer", 0)
-	add_popup.add_item("New Polygon Layer", 1)
-	add_popup.id_pressed.connect(_on_add_layer_menu_id_pressed)
-	header.add_child(add_btn)
+	box.add_child(_heading("LAYERS"))
 
 	layers_list = VBoxContainer.new()
 	layers_list.add_theme_constant_override("separation", 4)
@@ -701,22 +644,12 @@ func _build_right_island(canvas_stack: Control) -> void:
 	actions.add_theme_constant_override("v_separation", 6)
 	selection_inspector.add_child(actions)
 	actions.add_child(_mini_action("Subdivide  S", Callable(_host, "_on_subdivide_pressed"), "Insert a vertex at the midpoint of each selected edge"))
-	actions.add_child(_mini_action("Connect", Callable(_host, "_on_create_edge_pressed"), "Cut a Polygon layer with a chord between 2 selected vertices"))
 	actions.add_child(_mini_action("Paint  P", Callable(_host, "_on_preview_button_toggled").bind(true, PREVIEW_PAINT), "Activate paint preview — LMB to commit"))
 
 	selection_metrics = GridContainer.new()
 	selection_metrics.columns = 2
 	selection_metrics.add_theme_constant_override("h_separation", 20)
 	selection_inspector.add_child(selection_metrics)
-
-
-func _on_add_layer_menu_id_pressed(id: int) -> void:
-	if _host == null:
-		return
-	if id == 0:
-		_host.call("_on_new_blender_layer_pressed")
-	else:
-		_host.call("_on_new_polygon_pressed")
 
 
 func _build_paint_dock(canvas_stack: Control) -> void:
@@ -850,13 +783,10 @@ func _set_preview_button(preview_mode: int, enabled: bool, pressed: bool) -> voi
 	btn.set_pressed_no_signal(pressed)
 
 
-func _make_layer_row(layer_index: int, title: String, detail: String, poly_position: int, prev_poly_idx: int = -1, next_poly_idx: int = -1, blender_group_count: int = 0) -> Control:
-	# The row itself is the interactive surface (select / rename / drag-reorder);
-	# the inner HBox is mouse-transparent so events reach it across the full
-	# width. Only the eye / delete Buttons keep their own input.
+func _make_layer_row(layer_index: int, title: String, detail: String, blender_group_count: int = 0) -> Control:
 	var row := LayerRow.new()
 	row.custom_minimum_size = Vector2(0, 46)
-	row.setup(layer_index, poly_position >= 0, title)
+	row.setup(layer_index, false, title)
 	row.selected.connect(Callable(_host, "_on_layer_button_pressed").bind(layer_index))
 
 	var inner := HBoxContainer.new()
@@ -865,16 +795,11 @@ func _make_layer_row(layer_index: int, title: String, detail: String, poly_posit
 	inner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(inner)
 
+	var group: int = layer_index
 	var swatch := ColorRect.new()
 	swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	swatch.custom_minimum_size = Vector2(4, 46)
-	if poly_position >= 0:
-		swatch.color = EditSession.layer_outline_color(poly_position)
-	else:
-		# Distinct (desaturated) swatch per Blender layer so N of them read apart.
-		var group: int = -layer_index - 1
-		var c: Color = EditSession.layer_outline_color(group)
-		swatch.color = Color.from_hsv(c.h, 0.30, 0.85, 0.9)
+	swatch.color = EditSession.layer_outline_color(group)
 	inner.add_child(swatch)
 
 	# Visibility toggle (editor-only show/hide).
@@ -916,43 +841,12 @@ func _make_layer_row(layer_index: int, title: String, detail: String, poly_posit
 	editor.text_submitted.connect(_on_layer_rename_committed.bind(layer_index, editor, name_label))
 	editor.focus_exited.connect(_on_layer_rename_canceled.bind(editor, name_label))
 
-	if poly_position >= 0:
-		row.reorder_dropped.connect(_on_layer_row_reorder_dropped.bind(layer_index))
-
 	if _session != null and _session.active_layer_index == layer_index:
 		row.set_active(true)
 
-	# Up/Down reorder buttons (all layers).
-	if poly_position >= 0:
-		var order_box := VBoxContainer.new()
-		order_box.add_theme_constant_override("separation", 0)
-		var up_btn := Button.new()
-		up_btn.flat = true
-		up_btn.custom_minimum_size = Vector2(22, 22)
-		up_btn.tooltip_text = "Move layer up"
-		up_btn.disabled = prev_poly_idx < 0
-		if theme and theme.has_icon("ArrowUp", "EditorIcons"):
-			up_btn.icon = theme.get_icon("ArrowUp", "EditorIcons")
-		else:
-			up_btn.text = "▲"
-		if prev_poly_idx >= 0:
-			up_btn.pressed.connect(Callable(_host, "_on_layer_reorder_requested").bind(layer_index, prev_poly_idx, false))
-		order_box.add_child(up_btn)
-		var dn_btn := Button.new()
-		dn_btn.flat = true
-		dn_btn.custom_minimum_size = Vector2(22, 22)
-		dn_btn.tooltip_text = "Move layer down"
-		dn_btn.disabled = next_poly_idx < 0
-		if theme and theme.has_icon("ArrowDown", "EditorIcons"):
-			dn_btn.icon = theme.get_icon("ArrowDown", "EditorIcons")
-		else:
-			dn_btn.text = "▼"
-		if next_poly_idx >= 0:
-			dn_btn.pressed.connect(Callable(_host, "_on_layer_reorder_requested").bind(layer_index, next_poly_idx, true))
-		order_box.add_child(dn_btn)
-		inner.add_child(order_box)
-	elif layer_index < 0 and blender_group_count > 1:
-		var g: int = -layer_index - 1
+	# Up/Down reorder buttons for multiple layers.
+	if blender_group_count > 1:
+		var g: int = layer_index
 		var order_box := VBoxContainer.new()
 		order_box.add_theme_constant_override("separation", 0)
 		var up_btn := Button.new()
@@ -981,16 +875,30 @@ func _make_layer_row(layer_index: int, title: String, detail: String, poly_posit
 		order_box.add_child(dn_btn)
 		inner.add_child(order_box)
 
-	# Delete (every layer; the session refuses to remove the last Blender layer).
+	# Duplicate + Delete stacked in the last column.
+	var action_col := VBoxContainer.new()
+	action_col.add_theme_constant_override("separation", 0)
+	var dup := Button.new()
+	dup.flat = true
+	dup.tooltip_text = "Duplicate layer"
+	dup.custom_minimum_size = Vector2(26, 22)
+	if theme and theme.has_icon("Duplicate", "EditorIcons"):
+		dup.icon = theme.get_icon("Duplicate", "EditorIcons")
+	else:
+		dup.text = "d"
+	dup.pressed.connect(Callable(_host, "_on_layer_duplicate_pressed").bind(layer_index))
+	action_col.add_child(dup)
 	var del := Button.new()
+	del.flat = true
 	del.tooltip_text = "Delete layer"
-	del.custom_minimum_size = Vector2(28, 28)
+	del.custom_minimum_size = Vector2(26, 22)
 	if theme and theme.has_icon("Remove", "EditorIcons"):
 		del.icon = theme.get_icon("Remove", "EditorIcons")
 	else:
 		del.text = "x"
 	del.pressed.connect(Callable(_host, "_on_layer_delete_pressed").bind(layer_index))
-	inner.add_child(del)
+	action_col.add_child(del)
+	inner.add_child(action_col)
 
 	_layer_buttons[layer_index] = row
 	return row
@@ -1015,13 +923,6 @@ func _on_layer_rename_canceled(editor: LineEdit, name_label: Label) -> void:
 	if editor.visible:
 		editor.visible = false
 		name_label.visible = true
-
-
-func _on_layer_row_reorder_dropped(from_flat_idx: int, after: bool, target_layer_index: int) -> void:
-	if from_flat_idx < 0 or from_flat_idx == target_layer_index:
-		return
-	if _host != null and _host.has_method("_on_layer_reorder_requested"):
-		_host.call("_on_layer_reorder_requested", from_flat_idx, target_layer_index, after)
 
 
 func _mini_action(text: String, handler: Callable, tooltip := "") -> Button:

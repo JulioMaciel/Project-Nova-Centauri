@@ -22,7 +22,6 @@ const MODE_LAYER := 3
 const REQ_MODE_ANY := -1
 const REQ_LAYER_ANY := 0
 const REQ_LAYER_BLENDER := 1
-const REQ_LAYER_POLYGON := 2
 
 const PREVIEW_NONE := 0
 const PREVIEW_TRI := 1
@@ -55,7 +54,6 @@ var _preview_buttons: Dictionary = {}
 var _ribbon_picker: ColorPickerButton = null
 var _mirror_mode_button: Button = null
 var _test_seamless_button: Button = null
-var _edge_insert_button: Button = null
 var _settings_button: Button = null
 var _debug_button: Button = null
 var _shortcuts_window: Window = null
@@ -137,7 +135,6 @@ func _build_floating_panels() -> void:
 	_floating_panels.build(_canvas_stack, self)
 	_preview_buttons = _floating_panels.preview_buttons
 	_ribbon_picker = _floating_panels.ribbon_picker
-	_edge_insert_button = _floating_panels.edge_insert_button
 
 
 func _build_reference_panel() -> void:
@@ -197,7 +194,6 @@ func _wire_session() -> void:
 	_on_session_active_layer_changed()
 	_on_session_vertex_magnet_changed(_session.vertex_magnet_enabled)
 	_on_session_absolute_snap_changed(_session.absolute_snap_enabled)
-	_on_session_edge_insert_changed(_session.poly_edge_insert_enabled)
 	_on_session_test_seamless_changed(_session.test_seamless_enabled)
 	_on_session_debug_recording_changed(_session.is_debug_recording())
 	if _reference_panel != null:
@@ -236,8 +232,6 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_on_session_absolute_snap_changed(_session.absolute_snap_enabled)
 		&"recent_colors":
 			_refresh_floating_panels()
-		&"poly_edge_insert":
-			_on_session_edge_insert_changed(_session.poly_edge_insert_enabled)
 		&"test_seamless":
 			_on_session_test_seamless_changed(_session.test_seamless_enabled)
 		&"debug_recording":
@@ -301,10 +295,7 @@ func _refresh_active_layer_label() -> void:
 	if not _session.has_target():
 		_active_layer_label.text = ""
 		return
-	if _session.active_layer_index < 0:
-		_active_layer_label.text = _session.blender_layer_name(_session.active_blender_group())
-	else:
-		_active_layer_label.text = _session.polygon_layer_name(_session.active_layer_index)
+	_active_layer_label.text = _session.blender_layer_name(_session.active_blender_group())
 
 
 func _on_snap_changed(step: int) -> void:
@@ -452,12 +443,6 @@ func _on_subdivide_pressed() -> void:
 	GeometryOps.subdivide_selected_edges(_session)
 
 
-func _on_create_edge_pressed() -> void:
-	if not _ensure_context(MODE_VERTEX, REQ_LAYER_POLYGON):
-		return
-	GeometryOps.create_edge_chord_split(_session)
-
-
 func _on_new_pressed() -> void:
 	if _session == null:
 		return
@@ -555,58 +540,26 @@ func _on_mirror_mode_toggled(pressed: bool) -> void:
 	_session.set_mirror_enabled(pressed)
 
 
-func _on_edge_insert_toggled(pressed: bool) -> void:
-	if _session == null:
+func _on_triangulate_pressed() -> void:
+	if not _ensure_context(REQ_MODE_ANY, REQ_LAYER_BLENDER):
 		return
-	# Insert-on-edge is Polygon-layer-only: turning it ON from the Blender
-	# layer auto-switches to a Polygon layer; turning OFF never switches.
-	if pressed and not _ensure_context(REQ_MODE_ANY, REQ_LAYER_POLYGON):
-		return
-	_session.set_poly_edge_insert_enabled(pressed)
+	var TriangulateOps := load("res://addons/polygon_2d_plus/editor/tools/triangulate_ops.gd")
+	var err: String = TriangulateOps.triangulate_layer(_session, _session.active_blender_group())
+	if err != "":
+		var dialog := AcceptDialog.new()
+		dialog.dialog_text = err
+		EditorInterface.get_base_control().add_child(dialog)
+		dialog.popup_centered()
+		dialog.confirmed.connect(dialog.queue_free)
+		dialog.canceled.connect(dialog.queue_free)
 
 
-func _ensure_context(required_mode: int, required_layer: int) -> bool:
-	# Bring the session into the (mode, active-layer) context an op needs
-	# before the op runs. Toolbar buttons no longer disable themselves
-	# based on mode/layer — they call here so clicking always either
-	# performs the op or switches into the context where it can.
+func _ensure_context(required_mode: int, _required_layer: int) -> bool:
 	if _session == null or not _session.has_target():
 		return false
-	if required_layer == REQ_LAYER_BLENDER:
-		# Any Blender layer (active < 0) satisfies a Blender-layer op — operate
-		# on the current one; only jump to Blender layer 0 from a Polygon layer.
-		if _session.active_layer_index >= 0:
-			_session.set_active_layer(EditSession.ACTIVE_LAYER_BLENDER)
-	elif required_layer == REQ_LAYER_POLYGON:
-		if _session.active_layer_index < 0:
-			var target := _find_first_polygon_layer()
-			if target < 0:
-				# No Polygon layer exists yet — add_polygon_layer activates the new one.
-				_session.add_polygon_layer()
-			else:
-				_session.set_active_layer(target)
 	if required_mode != REQ_MODE_ANY and _session.edit_mode != required_mode:
 		_session.set_edit_mode(required_mode)
 	return true
-
-
-func _find_first_polygon_layer() -> int:
-	var polys: Array = _session.current_polygons()
-	var kinds: PackedByteArray = _session.layer_kind
-	for i in polys.size():
-		if i >= kinds.size():
-			break
-		if kinds[i] != EditSession.LAYER_KIND_POLYGON:
-			continue
-		if _session.is_mirror_entry(i):
-			continue
-		return i
-	return -1
-
-
-func _on_session_edge_insert_changed(enabled: bool) -> void:
-	if _edge_insert_button != null and _edge_insert_button.button_pressed != enabled:
-		_edge_insert_button.set_pressed_no_signal(enabled)
 
 
 func _on_blender_layer_pressed() -> void:
@@ -621,13 +574,11 @@ func _on_layer_button_pressed(layer_index: int) -> void:
 	_session.set_active_layer(layer_index)
 
 
-func _on_new_polygon_pressed() -> void:
-	if _session == null or not _session.has_target():
-		return
-	_session.add_polygon_layer()
-
-
 func _on_new_blender_layer_pressed() -> void:
+	_on_new_layer_pressed()
+
+
+func _on_new_layer_pressed() -> void:
 	if _session == null or not _session.has_target():
 		return
 	_session.add_blender_layer()
@@ -642,42 +593,32 @@ func _on_layer_visibility_toggled(layer_index: int) -> void:
 func _on_layer_rename_submitted(layer_index: int, new_name: String) -> void:
 	if _session == null or not _session.has_target():
 		return
-	# Capture the old layer name + kind before the rename so a region tagged on
-	# this layer follows it (regions bind to layers by name).
 	var art: Resource = _session.edited_resource
-	var kind := PolyRegion.LAYER_KIND_BLENDER
-	var old_name := ""
-	if layer_index < 0:
-		old_name = _session.blender_layer_name(-layer_index - 1)
-	else:
-		kind = PolyRegion.LAYER_KIND_POLYGON
-		old_name = _session.polygon_layer_name(layer_index)
+	var old_name: String = _session.blender_layer_name(layer_index) if layer_index >= 0 else ""
 	_session.rename_layer(layer_index, new_name)
-	if art != null and old_name != new_name:
-		art.rename_region_layer(kind, old_name, new_name)
-		art.rename_layer_border_layer(kind, old_name, new_name)
+	if art != null and old_name != "" and old_name != new_name:
+		art.rename_region_layer(old_name, new_name)
+		art.rename_layer_border_layer(old_name, new_name)
 		_autosave_current()
+
+
+func _on_layer_duplicate_pressed(layer_index: int) -> void:
+	if _session == null or not _session.has_target():
+		return
+	if layer_index >= 0:
+		_session.duplicate_blender_layer(layer_index)
 
 
 func _on_layer_delete_pressed(layer_index: int) -> void:
 	if _session == null or not _session.has_target():
 		return
-	if layer_index < 0:
-		_session.remove_blender_layer(-layer_index - 1)
-	else:
-		GeometryOps.remove_polygon_layer(_session, layer_index)
-	# Drop any region / border whose target layer just disappeared.
+	if layer_index >= 0:
+		_session.remove_blender_layer(layer_index)
 	var art: Resource = _session.edited_resource
 	if art != null:
 		art.prune_orphan_regions()
 		art.prune_orphan_layer_borders()
 		_autosave_current()
-
-
-func _on_layer_reorder_requested(from_flat_idx: int, to_flat_idx: int, after: bool = false) -> void:
-	if _session == null or not _session.has_target():
-		return
-	_session.reorder_polygon_layer(from_flat_idx, to_flat_idx, after)
 
 
 func _on_blender_layer_reorder_requested(from_group: int, to_group: int) -> void:

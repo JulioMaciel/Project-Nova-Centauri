@@ -91,11 +91,15 @@ func clear() -> void:
 func to_dict() -> Dictionary:
 	return {
 		"png_path": png_path,
-		"rect": [rect.position.x, rect.position.y, rect.size.x, rect.size.y],
-		"opacity": opacity,
+		"rect": [_sf(rect.position.x), _sf(rect.position.y), _sf(rect.size.x), _sf(rect.size.y)],
+		"opacity": _sf(opacity),
 		"visible": visible,
 		"draw_in_front": draw_in_front,
 	}
+
+
+static func _sf(v: float) -> float:
+	return v if is_finite(v) else 0.0
 
 
 func apply_dict(d: Dictionary) -> void:

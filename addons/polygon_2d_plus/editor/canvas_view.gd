@@ -30,7 +30,7 @@ const PREVIEW_CUT := 3
 const PREVIEW_PAINT := 4
 const PREVIEW_PAINT_AVG := 5
 const PREVIEW_SUBDIVIDE := 6
-const PREVIEW_TRI_POLY := 7
+const PREVIEW_EXPAND_SHAPE := 8
 
 const PREVIEW_GHOST_FILL := Color(0.3, 0.7, 1.0, 0.25)
 const PREVIEW_GHOST_OUTLINE := Color(0.3, 0.7, 1.0, 0.95)
@@ -164,13 +164,13 @@ var _press_shift: bool = false
 # MERGE_ALL, so a single Ctrl+Z reverses both insert and reposition.
 var _drag_merge_into_insert: bool = false
 
-# Poly-mode edge-insert ghost (Stage 5). Computed on hover when the toggle
-# is on and the active layer is a Poly entry; an LMB on the ghost inserts a
-# new vertex into the active Polygon layer's outline.
-var _edge_insert_valid: bool = false
-var _edge_insert_world: Vector2 = Vector2.ZERO
-var _edge_insert_outline_idx: int = -1
-const EDGE_INSERT_HIT_RADIUS_PX := 12.0
+# Expand-Shape ghost (Stage 5). Computed on hover when PREVIEW_EXPAND_SHAPE is armed;
+# an LMB on the ghost inserts a vertex on the boundary edge and starts a drag.
+var _expand_shape_valid: bool = false
+var _expand_shape_world: Vector2 = Vector2.ZERO
+var _expand_shape_vi_a: int = -1
+var _expand_shape_vi_b: int = -1
+const EXPAND_SHAPE_HIT_RADIUS_PX := 12.0
 
 # Preview-tool transient state (cursor target + validity per current mode).
 var _preview_cursor_world: Vector2 = Vector2.ZERO
@@ -282,9 +282,6 @@ func _on_session_state_changed(hint: StringName) -> void:
 			_on_inner_edges_changed(_session.show_inner_edges)
 		&"preview":
 			_on_preview_changed(_session.preview_mode)
-		&"poly_edge_insert":
-			_apply_custom_cursor()
-			queue_redraw()
 		&"locked":
 			queue_redraw()
 		&"paired":
@@ -392,14 +389,13 @@ func _on_preview_changed(mode: int) -> void:
 # cursor visually matches the button the user toggled.
 const _CURSOR_ICON_FOR_PREVIEW := {
 	PREVIEW_TRI: "AutoTriangle",
-	PREVIEW_TRI_POLY: "Polygon2D",
 	PREVIEW_TRI_E: "EditorHandleAdd",
 	PREVIEW_CUT: "ActionCut",
 	PREVIEW_PAINT: "Paint",
 	PREVIEW_PAINT_AVG: "Blend",
 	PREVIEW_SUBDIVIDE: "CurveEdit",
+	PREVIEW_EXPAND_SHAPE: "EditorHandleAdd",
 }
-const _CURSOR_ICON_FOR_EDGE_INSERT := "EditorHandleAdd"
 
 var _custom_cursor_active: bool = false
 var _mouse_over_canvas: bool = false
@@ -451,8 +447,6 @@ func _current_cursor_texture() -> Texture2D:
 		var icon: String = _CURSOR_ICON_FOR_PREVIEW.get(_session.preview_mode, "")
 		if icon != "":
 			return _editor_icon_texture(icon)
-	if _session.poly_edge_insert_enabled:
-		return _editor_icon_texture(_CURSOR_ICON_FOR_EDGE_INSERT)
 	return null
 
 
@@ -476,7 +470,7 @@ func _editor_icon_texture(icon_name: String) -> Texture2D:
 # PREVIEW_NONE falls back to the platform arrow.
 static func _cursor_shape_for_preview(mode: int) -> int:
 	match mode:
-		PREVIEW_TRI, PREVIEW_TRI_POLY, PREVIEW_TRI_E, PREVIEW_SUBDIVIDE:
+		PREVIEW_TRI, PREVIEW_TRI_E, PREVIEW_SUBDIVIDE, PREVIEW_EXPAND_SHAPE:
 			return Control.CURSOR_CROSS
 		PREVIEW_CUT:
 			return Control.CURSOR_VSPLIT
@@ -541,7 +535,7 @@ func _draw() -> void:
 		_draw_edges()
 		_draw_vertices()
 		_draw_preview()
-		_draw_edge_insert_ghost()
+		_draw_expand_shape_ghost()
 	_draw_magnet_ring()
 	_draw_marquee()
 
@@ -643,22 +637,11 @@ func _draw_layered_fills_and_borders() -> void:
 	# `unit_key` is a stable string so a run of one layer's faces compares equal;
 	# `unit_auth` carries what the border draw needs (group g, or auth entry idx).
 	var unit_key: Dictionary[int, String] = {}      # entry idx → unit key
-	var unit_auth: Dictionary[int, int] = {}        # entry idx → group (blender) / auth entry (poly)
-	var unit_blender: Dictionary[int, bool] = {}    # entry idx → is blender
-	var kinds: PackedByteArray = _session.layer_kind
-	var last_poly_auth: int = -1
-	for i in kinds.size():
-		if kinds[i] == EditSession.LAYER_KIND_BLENDER:
-			var g: int = _session.group_of_entry(i)
-			unit_key[i] = "b%d" % g
-			unit_auth[i] = g
-			unit_blender[i] = true
-		else:
-			if not _session.is_mirror_entry(i):
-				last_poly_auth = i
-			unit_key[i] = "p%d" % last_poly_auth
-			unit_auth[i] = last_poly_auth
-			unit_blender[i] = false
+	var unit_auth: Dictionary[int, int] = {}        # entry idx → blender group
+	for i in _session.layer_kind.size():
+		var g: int = _session.group_of_entry(i)
+		unit_key[i] = "b%d" % g
+		unit_auth[i] = g
 
 	# Collect visible faces per unit key, then draw in panel-top-to-bottom order
 	# (top of panel = first drawn = behind; bottom = last drawn = in front).
@@ -676,18 +659,10 @@ func _draw_layered_fills_and_borders() -> void:
 			unit_faces[key] = []
 		unit_faces[key].append(f)
 
-	# Draw order: Blender groups in ascending g (g=0 = top of panel = behind),
-	# then Polygon entries in ascending entry index (matching the panel list order).
 	var draw_order: Array[String] = []
 	for g in _session.blender_layer_count():
 		var key: String = "b%d" % g
 		if unit_faces.has(key):
-			draw_order.append(key)
-	for i in kinds.size():
-		if kinds[i] != EditSession.LAYER_KIND_POLYGON or _session.is_mirror_entry(i):
-			continue
-		var key: String = unit_key.get(i, "")
-		if unit_faces.has(key) and not draw_order.has(key):
 			draw_order.append(key)
 
 	for key in draw_order:
@@ -703,17 +678,9 @@ func _draw_layered_fills_and_borders() -> void:
 		if faces_arr.is_empty():
 			continue
 		var sample_entry: int = _session.layer_for_face(int(faces_arr[0]))
-		_flush_unit_border(unit_blender.get(sample_entry, false), unit_auth.get(sample_entry, -1), art, pts, active, clip)
-
-
-func _flush_unit_border(is_blender: bool, auth: int, art: Resource,
-		pts: PackedVector2Array, active: int, clip: float) -> void:
-	if art == null:
-		return
-	if is_blender:
-		_draw_blender_group_border(auth, art, pts, active, clip)
-	else:
-		_draw_polygon_entry_border(auth, art, pts, active, clip)
+		var g: int = unit_auth.get(sample_entry, -1)
+		if g >= 0:
+			_draw_blender_group_border(g, art, pts, active, clip)
 
 
 # Seamless-ghost fill: all layers at once with a world offset (no borders).
@@ -763,41 +730,15 @@ func _draw_blender_group_border(g: int, art: Resource, pts: PackedVector2Array,
 	if _session.is_layer_hidden(owner):
 		return
 	var nm: String = _session.blender_layer_name(g)
-	var style: PolyPlusLayerBorder = art.find_layer_border(PolyPlusRegion.LAYER_KIND_BLENDER, nm)
+	var style: PolyPlusLayerBorder = art.find_layer_border(nm)
 	if style == null or not style.enabled or style.width <= 0.0:
 		return
-	var show_tris: bool = _session.is_border_tris_shown(PolyPlusRegion.LAYER_KIND_BLENDER, nm)
+	var show_tris: bool = _session.is_border_tris_shown(0, nm)
 	var segs: PackedInt32Array = _session.blender_group_boundary_segments(g)
 	if segs.is_empty():
 		return
 	for loop: PackedInt32Array in PolyLayerBorder.stitch_segments(segs):
 		_fill_border(PolyLayerBorder.build_loop_border(pts, loop, style.width, style.color, clip),
-			style.color, false, show_tris)
-
-
-# Border preview for a single Polygon auth entry (+ its mirror, if present).
-# Called after that entry's fill.
-func _draw_polygon_entry_border(auth_idx: int, art: Resource, pts: PackedVector2Array,
-		active: int, clip: float) -> void:
-	if art == null or (art.layer_borders as Array).is_empty():
-		return
-	var polys: Array = _session.current_polygons()
-	var kinds: PackedByteArray = _session.layer_kind
-	var nm: String = _session.polygon_layer_name(auth_idx)
-	var style: PolyPlusLayerBorder = art.find_layer_border(PolyPlusRegion.LAYER_KIND_POLYGON, nm)
-	if style == null or not style.enabled or style.width <= 0.0:
-		return
-	var show_tris: bool = _session.is_border_tris_shown(PolyPlusRegion.LAYER_KIND_POLYGON, nm)
-	# Auth entry + immediately following mirror entry (if any).
-	var end: int = auth_idx + 1
-	while end < polys.size() and end < kinds.size() \
-			and kinds[end] == EditSession.LAYER_KIND_POLYGON \
-			and _session.is_mirror_entry(end):
-		end += 1
-	for i: int in range(auth_idx, end):
-		if _session.is_entry_hidden(i):
-			continue
-		_fill_border(PolyLayerBorder.build_loop_border(pts, polys[i], style.width, style.color, clip),
 			style.color, false, show_tris)
 
 
@@ -1047,7 +988,7 @@ func _draw_preview() -> void:
 	if not _preview_valid:
 		return
 	match _session.preview_mode:
-		PREVIEW_TRI, PREVIEW_TRI_POLY:
+		PREVIEW_TRI:
 			var tri_world: PackedVector2Array = PreviewTools.tri_vertices(
 				_preview_cursor_world, _session.preview_size)
 			_draw_ghost_triangle(tri_world)
@@ -1512,7 +1453,9 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			return
 
 	# In preview mode, intercept LMB (commit) and wheel (adjust). MMB still pans.
-	if _session != null and _session.preview_mode != PREVIEW_NONE:
+	# PREVIEW_EXPAND_SHAPE uses the ghost insert path instead of _commit_preview.
+	if _session != null and _session.preview_mode != PREVIEW_NONE \
+			and _session.preview_mode != PREVIEW_EXPAND_SHAPE:
 		if event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			grab_focus()
 			_update_preview(event.position)
@@ -1520,7 +1463,7 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			accept_event()
 			return
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
-			if _session.preview_mode == PREVIEW_TRI or _session.preview_mode == PREVIEW_TRI_POLY:
+			if _session.preview_mode == PREVIEW_TRI:
 				_session.adjust_preview_size(true)
 				accept_event()
 				return
@@ -1529,7 +1472,7 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 				accept_event()
 				return
 		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
-			if _session.preview_mode == PREVIEW_TRI or _session.preview_mode == PREVIEW_TRI_POLY:
+			if _session.preview_mode == PREVIEW_TRI:
 				_session.adjust_preview_size(false)
 				accept_event()
 				return
@@ -1583,23 +1526,14 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 	if event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			grab_focus()
-			# Edge-insert mode commits a new vertex when the ghost is valid
-			# under the cursor, then primes the drag-move pipeline so the
-			# same gesture can reposition the new vertex without releasing.
-			if _edge_insert_valid and _session != null:
-				var new_idx: int = _session.insert_vertex_on_poly_edge(
-						_edge_insert_world, _edge_insert_outline_idx)
-				_edge_insert_valid = false
+			# Expand-Shape mode commits a new vertex when the ghost is valid,
+			# then primes the drag-move pipeline to reposition it immediately.
+			if _expand_shape_valid and _session != null:
+				var ExpandShapeOps := load("res://addons/polygon_2d_plus/editor/tools/expand_shape_ops.gd")
+				var new_idx: int = ExpandShapeOps.insert_on_boundary_edge(
+						_session, _expand_shape_vi_a, _expand_shape_vi_b, _expand_shape_world)
+				_expand_shape_valid = false
 				if new_idx >= 0:
-					# Force MODE_VERTEX so the drag pipeline's
-					# implied_vertex_set() resolves the new vertex correctly.
-					# (In MODE_EDGE / MODE_FACE the selection arrays are
-					# indexed as edges / faces, so a raw vertex index there
-					# would be meaningless.) Matches Godot's native
-					# Polygon2D editor, which only has vertex editing.
-					# Done before the drag state setup because set_edit_mode
-					# fires HINT_MODE → _on_mode_changed which clears
-					# press / drag state.
 					if _session.edit_mode != MODE_VERTEX:
 						_session.set_edit_mode(MODE_VERTEX)
 					_session.select_only(new_idx)
@@ -1619,12 +1553,7 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 		return
 
 	if event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
-		# Poly-mode RMB on a hovered vertex deletes it. Press on a vertex of
-		# another layer first switches to that layer (does not delete).
 		grab_focus()
-		if _try_rmb_delete_vertex(event.position):
-			accept_event()
-			return
 
 
 func _on_lmb_press(pos: Vector2, shift: bool) -> void:
@@ -1660,9 +1589,9 @@ func _on_lmb_press(pos: Vector2, shift: bool) -> void:
 	queue_redraw()
 
 
-# Resolves which active-layer-index (ACTIVE_LAYER_BLENDER / >=0 Polygon entry index)
-# owns the element returned by the hit tester. Defaults to whichever layer
-# is currently active so a no-op switch is the safe fallback when the cache
+# Resolves the canonical layer index (blender group) that owns the element
+# returned by the hit tester. Defaults to the current active layer as a safe fallback.
+# (internal comment)
 # provenance can't be resolved.
 func _layer_index_for_hit(hit_idx: int) -> int:
 	if _session == null:
@@ -1710,41 +1639,39 @@ func _layer_under_cursor(pos: Vector2) -> int:
 	return _session.entry_to_layer_index(entry_idx)
 
 
-# Stage 5: edge-insert + RMB-delete helpers.
-
-# Computes the ghost-vertex position on the closest edge of the active Poly
-# layer to `screen_pos`, within EDGE_INSERT_HIT_RADIUS_PX. Stores the
-# resulting world point and outline-position in `_edge_insert_*` fields.
-# No-op (and clears the ghost) when the toggle is off, the active layer
-# isn't a Polygon layer, or no edge is in range.
-func _update_edge_insert_ghost(screen_pos: Vector2) -> void:
-	_edge_insert_valid = false
+# Expand-Shape ghost: projects the cursor onto boundary edges of the active
+# blender group and shows a ghost vertex at the closest hit point.
+func _update_expand_shape_ghost(screen_pos: Vector2) -> void:
+	_expand_shape_valid = false
 	if _session == null or not _session.has_target():
 		return
-	if not _session.poly_edge_insert_enabled:
+	if _session.preview_mode != PREVIEW_EXPAND_SHAPE:
 		return
-	var active: int = _session.active_layer_index
-	if active < 0:
-		return
-	var polys: Array = _session.current_polygons()
-	if active >= polys.size():
-		return
-	var entry: Variant = polys[active]
-	if not (entry is PackedInt32Array):
-		return
-	var outline: PackedInt32Array = entry
-	var sz: int = outline.size()
-	if sz < 3:
+	var group: int = _session.active_blender_group()
+	var segs: PackedInt32Array = _session.blender_group_boundary_segments(group)
+	if segs.size() < 2:
 		return
 	var pts: PackedVector2Array = _session.current_polygon()
-	var threshold_world: float = EDGE_INSERT_HIT_RADIUS_PX / _view.zoom
+	var cursor_world: Vector2 = _view.screen_to_world(screen_pos)
+	var threshold_world: float = EXPAND_SHAPE_HIT_RADIUS_PX / _view.zoom
 	var best_d_sq: float = threshold_world * threshold_world
 	var best_pt: Vector2 = Vector2.ZERO
-	var best_outline_idx: int = -1
-	var cursor_world: Vector2 = _view.screen_to_world(screen_pos)
-	for i in sz:
-		var a: Vector2 = pts[outline[i]]
-		var b: Vector2 = pts[outline[(i + 1) % sz]]
+	var best_vi_a: int = -1
+	var best_vi_b: int = -1
+	var i: int = 0
+	while i + 1 < segs.size():
+		var va: int = segs[i]
+		var vb: int = segs[i + 1]
+		i += 2
+		if va < 0 or va >= pts.size() or vb < 0 or vb >= pts.size():
+			continue
+		# Skip edges on the right half in Mirror Mode (read-only).
+		if _session.mirror_enabled:
+			if MirrorNormalize.side_of(pts[va].x, _session.mirror_axis_x) > 0 \
+					and MirrorNormalize.side_of(pts[vb].x, _session.mirror_axis_x) > 0:
+				continue
+		var a: Vector2 = pts[va]
+		var b: Vector2 = pts[vb]
 		var ab: Vector2 = b - a
 		var len_sq: float = ab.length_squared()
 		if len_sq <= 0.0001:
@@ -1755,54 +1682,28 @@ func _update_edge_insert_ghost(screen_pos: Vector2) -> void:
 		if d_sq < best_d_sq:
 			best_d_sq = d_sq
 			best_pt = p
-			best_outline_idx = i
-	if best_outline_idx < 0:
+			best_vi_a = va
+			best_vi_b = vb
+	if best_vi_a < 0:
 		return
-	# Snap the inserted point to the canvas grid.
 	var step: float = float(_session.snap_step())
 	if step > 0.0:
 		best_pt.x = round(best_pt.x / step) * step
 		best_pt.y = round(best_pt.y / step) * step
-	_edge_insert_valid = true
-	_edge_insert_world = best_pt
-	_edge_insert_outline_idx = best_outline_idx
+	_expand_shape_valid = true
+	_expand_shape_world = best_pt
+	_expand_shape_vi_a = best_vi_a
+	_expand_shape_vi_b = best_vi_b
 
 
-# Paints the ghost as a small cyan circle at the edge insertion point.
-func _draw_edge_insert_ghost() -> void:
-	if not _edge_insert_valid:
+func _draw_expand_shape_ghost() -> void:
+	if not _expand_shape_valid:
 		return
-	var p: Vector2 = _view.world_to_screen(_edge_insert_world)
+	var p: Vector2 = _view.world_to_screen(_expand_shape_world)
 	const GHOST_RADIUS := 4.5
 	const GHOST_COLOR := Color(0.35, 0.85, 1.0, 0.95)
 	draw_circle(p, GHOST_RADIUS + 1.5, Color(0, 0, 0, 0.85), false)
 	draw_circle(p, GHOST_RADIUS, GHOST_COLOR)
-
-
-# RMB on a hovered vertex of the active Polygon layer removes that vertex.
-# Returns true if the press was consumed (so the dispatch shouldn't fall
-# through to other RMB behaviors).
-func _try_rmb_delete_vertex(screen_pos: Vector2) -> bool:
-	if _session == null or not _session.has_target():
-		return false
-	if _session.active_layer_index < 0:
-		return false  # Blender layer — RMB delete is Polygon-only by design
-	var hit_v: int = _hit_tester.hit_test_vertex(screen_pos)
-	if hit_v < 0:
-		return false
-	if not _session.is_vertex_in_active_layer(hit_v):
-		# Vertex belongs to a different layer; switch to that layer first
-		# (matches click-to-switch semantics) and consume the press so the
-		# user doesn't also delete by accident.
-		var owners: Array = _session.layers_for_vertex(hit_v)
-		if owners.is_empty():
-			return true
-		var target_layer: int = _session.entry_to_layer_index(int(owners[0]))
-		if target_layer != _session.active_layer_index:
-			_session.set_active_layer(target_layer)
-		return true
-	_session.remove_vertex_from_poly_layer(hit_v)
-	return true
 
 
 func _on_lmb_release(pos: Vector2) -> void:
@@ -1897,12 +1798,9 @@ func _handle_mouse_motion(event: InputEventMouseMotion) -> void:
 
 	# Plain hover — update mode-appropriate hover state.
 	_update_hover(event.position)
-	# Refresh the edge-insert ghost (no-op when the toggle is off or no
-	# Polygon layer is active). Queue a redraw whenever validity flips so the
-	# ghost circle appears / disappears smoothly under the cursor.
-	var was_valid: bool = _edge_insert_valid
-	_update_edge_insert_ghost(event.position)
-	if _edge_insert_valid or was_valid:
+	var was_valid: bool = _expand_shape_valid
+	_update_expand_shape_ghost(event.position)
+	if _expand_shape_valid or was_valid:
 		queue_redraw()
 
 
@@ -1988,14 +1886,11 @@ func _dispatch_action(action: String) -> bool:
 		"select_linked_expand":
 			_session.expand_to_linked()
 		"delete_selected":
-			if not _session.has_selection() and _session.active_layer_index >= 0:
-				GeometryOps.remove_polygon_layer(_session, _session.active_layer_index)
-			else:
-				match _session.edit_mode:
-					MODE_FACE:
-						GeometryOps.remove_selected_faces(_session)
-					_:
-						NudgeTool.delete_selected_vertices(_session)
+			match _session.edit_mode:
+				MODE_FACE:
+					GeometryOps.remove_selected_faces(_session)
+				_:
+					NudgeTool.delete_selected_vertices(_session)
 		"cancel":
 			return _handle_escape()
 		"nudge_up":
@@ -2046,14 +1941,10 @@ func _dispatch_action(action: String) -> bool:
 			_session.set_vertex_magnet(not _session.vertex_magnet_enabled)
 		"toggle_absolute_snap":
 			_session.set_absolute_snap_enabled(not _session.absolute_snap_enabled)
-		"toggle_edge_insert":
-			_session.set_poly_edge_insert_enabled(not _session.poly_edge_insert_enabled)
 		"paste_reference":
 			_session.paste_reference()
 		"goto_blender_layer":
 			_session.set_active_layer(EditSession.ACTIVE_LAYER_BLENDER)
-		"new_polygon_layer":
-			_session.add_polygon_layer()
 		"lock_toggle":
 			if _session.edit_mode == MODE_VERTEX:
 				var locked: PackedInt32Array = _session.selected_vertices.duplicate()
@@ -2061,8 +1952,6 @@ func _dispatch_action(action: String) -> bool:
 					_session.toggle_locks(locked)
 		"merge_verts":
 			GeometryOps.merge_selected_verts(_session)
-		"create_edge":
-			GeometryOps.create_edge_chord_split(_session)
 		"subdivide_edges":
 			GeometryOps.subdivide_selected_edges(_session)
 		"compact_verts":
@@ -2082,8 +1971,6 @@ func _dispatch_action(action: String) -> bool:
 					_session.toggle_pair(sel)
 		"detach_faces":
 			GeometryOps.detach_selected_faces(_session)
-		"preview_tri_poly":
-			_session.set_preview_mode(PREVIEW_NONE if _session.preview_mode == PREVIEW_TRI_POLY else PREVIEW_TRI_POLY)
 		"file_new", "open_shortcuts":
 			host_action_requested.emit(action)
 		_:
@@ -2097,7 +1984,7 @@ func _update_preview(screen_pos: Vector2) -> void:
 	var world := _view.screen_to_world(screen_pos)
 	_preview_cursor_world = _snap_world(world)
 	match _session.preview_mode:
-		PREVIEW_TRI, PREVIEW_TRI_POLY:
+		PREVIEW_TRI:
 			_preview_valid = _session.has_target()
 		PREVIEW_TRI_E:
 			# Stitch only ever expands the shape — when the cursor sits inside a
@@ -2120,10 +2007,6 @@ func _update_preview(screen_pos: Vector2) -> void:
 					_preview_cursor_world = PreviewTools.clamp_outside_edge(
 						_session, _preview_hit_edge, _preview_cursor_world)
 		PREVIEW_CUT:
-			# Slice only cuts Blender-layer triangles. hit_test_face spans every
-			# layer, so reject a hit that lands on a Polygon-layer triangle: the
-			# button stays armed, but hovering one shows no ghost and commits
-			# nothing (_preview_valid stays false, so _commit_preview bails).
 			var f := _filter_hidden_face(_hit_tester.hit_test_face(screen_pos))
 			if f >= 0 and _session.face_is_blender(f):
 				_preview_hit_face = f
@@ -2150,11 +2033,12 @@ func _update_preview(screen_pos: Vector2) -> void:
 				_update_hover(screen_pos)
 				_preview_valid = true
 		PREVIEW_SUBDIVIDE:
-			# Subdivide ghost lives on the edge midpoint of whichever edge the
-			# cursor is closest to. `_preview_hit_edge` carries the index so
-			# `_commit_preview` can invoke the op without re-hit-testing.
 			_preview_hit_edge = _filter_hidden_edge(_hit_tester.hit_test_edge(screen_pos))
 			_preview_valid = _preview_hit_edge >= 0
+		PREVIEW_EXPAND_SHAPE:
+			# Ghost is managed by _update_expand_shape_ghost; preview_valid unused here.
+			_update_expand_shape_ghost(screen_pos)
+			_preview_valid = _expand_shape_valid
 
 
 func _mmb_instant_paint(screen_pos: Vector2) -> void:
@@ -2198,9 +2082,6 @@ func _commit_preview() -> void:
 	match _session.preview_mode:
 		PREVIEW_TRI:
 			PreviewTools.commit_new_triangle(
-				_session, _preview_cursor_world, _session.preview_size)
-		PREVIEW_TRI_POLY:
-			PreviewTools.commit_new_poly_triangle(
 				_session, _preview_cursor_world, _session.preview_size)
 		PREVIEW_TRI_E:
 			PreviewTools.commit_stitch(

@@ -13,8 +13,7 @@ extends RefCounted
 # state plus the axis, return a fully-mirrored state plus a vertex remap
 # so callers can re-route selection / locks / active-layer index.
 
-const LAYER_KIND_BLENDER := 0  # mirrors editor/edit_session.gd's const
-const LAYER_KIND_POLYGON := 1
+const LAYER_KIND_BLENDER := 0
 
 const EPS := 0.5  # world-pixels: vertex within this of the axis is treated as on-axis
 
@@ -316,8 +315,8 @@ static func side_of(x: float, axis_x: float) -> int:
 	return 0
 
 
-static func _infer_kind(entry: PackedInt32Array) -> int:
-	return LAYER_KIND_BLENDER if entry.size() == 3 else LAYER_KIND_POLYGON
+static func _infer_kind(_entry: PackedInt32Array) -> int:
+	return LAYER_KIND_BLENDER
 
 
 # Apply Mirror-Mode movement constraints to a candidate vertex position.

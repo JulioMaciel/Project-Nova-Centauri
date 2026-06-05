@@ -3,7 +3,8 @@ extends RefCounted
 
 # Append-only JSONL recorder for the PolyPlus editor. While recording, the
 # full PolyPlusArt state (polygon / vertex_colors / uv / blender_layer /
-# polygon_layers / locked_verts / frame_size / mirror_*) is snapshotted on:
+# blender_layer_groups / blender_layer_names / locked_verts / frame_size /
+# mirror_*) is snapshotted on:
 #   - start (one "(initial)" line)
 #   - every committed user action (HINT_POLYGON_MUTATED), labeled with the
 #     action_name passed to notify_polygon_mutated. Resource-level toggles
@@ -208,8 +209,9 @@ func _build_header(art_name: String) -> Dictionary:
 			"polygon": "Array of [x, y] — the vertex bag. Index into this array via the layer entries below.",
 			"vertex_colors": "Array of [r, g, b, a] — one per vertex, parallel to polygon.",
 			"uv": "Array of [u, v] — one per vertex, parallel to polygon.",
-			"blender_layer": "Array of [vi, vj, vk] — each entry is one 3-vertex triangle in the singleton Blender layer.",
-			"polygon_layers": "Array of [vi, vj, ...] — each entry is one N-vertex closed Polygon-layer outline (auto-triangulated by the engine).",
+			"blender_layer": "Array of [vi, vj, vk] — each entry is one 3-vertex triangle.",
+			"blender_layer_groups": "Array of ints parallel to blender_layer — the named-layer group index each triangle belongs to.",
+			"blender_layer_names": "Array of strings — display name for each group (index into blender_layer_groups).",
 			"locked_verts": "Array of vertex indices pinned by the user (immune to drag/nudge/delete).",
 			"frame_size": "Authoring frame edge length in pixels (square).",
 			"mirror_enabled": "If true, the right half of the frame is an auto-mirror of the left.",
@@ -217,7 +219,7 @@ func _build_header(art_name: String) -> Dictionary:
 		},
 		"session_schema": {
 			"edit_mode": "0 = vertex, 1 = edge, 2 = face — the editor's current selection mode.",
-			"active_layer_index": "-1 = Blender layer; >= 0 = index into polygon_layers.",
+			"active_layer_index": "0-based index of the active named layer group (blender_layer_groups). -2147483648 = NO_LAYER_HOVER sentinel.",
 			"selected_vertices/edges/faces": "Indices in the active mode's element list. Selection set the user had at commit time.",
 		},
 		"events": {
@@ -234,11 +236,12 @@ func _serialize_art(art: Resource) -> Dictionary:
 		"vertex_colors": _color_quads(art.vertex_colors),
 		"uv": _v2_pairs(art.uv),
 		"blender_layer": _packed_int_arrays(art.blender_layer),
-		"polygon_layers": _packed_int_arrays(art.polygon_layers),
+		"blender_layer_groups": Array(art.blender_layer_groups),
+		"blender_layer_names": Array(art.blender_layer_names),
 		"locked_verts": Array(art.locked_verts),
-		"frame_size": art.frame_size,
+		"frame_size": int(art.frame_size),
 		"mirror_enabled": art.mirror_enabled,
-		"mirror_axis_x": art.mirror_axis_x,
+		"mirror_axis_x": _sf(art.mirror_axis_x),
 	}
 
 
@@ -247,7 +250,7 @@ static func _v2_pairs(arr: PackedVector2Array) -> Array:
 	out.resize(arr.size())
 	for i in arr.size():
 		var v := arr[i]
-		out[i] = [v.x, v.y]
+		out[i] = [_sf(v.x), _sf(v.y)]
 	return out
 
 
@@ -256,8 +259,13 @@ static func _color_quads(arr: PackedColorArray) -> Array:
 	out.resize(arr.size())
 	for i in arr.size():
 		var c := arr[i]
-		out[i] = [c.r, c.g, c.b, c.a]
+		out[i] = [_sf(c.r), _sf(c.g), _sf(c.b), _sf(c.a)]
 	return out
+
+
+# Replace NaN/Inf with 0.0 so JSON.stringify never encounters non-finite floats.
+static func _sf(v: float) -> float:
+	return v if is_finite(v) else 0.0
 
 
 static func _packed_int_arrays(arr: Array) -> Array:

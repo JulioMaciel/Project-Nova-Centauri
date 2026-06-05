@@ -7,19 +7,16 @@
 
 [sub_resource type="Resource" id="Resource_8wifj"]
 script = ExtResource("1_867x6")
-layer_kind = 0
 layer_name = "head"
 width = 1.0
 
 [sub_resource type="Resource" id="Resource_rumb0"]
 script = ExtResource("1_867x6")
-layer_kind = 0
 layer_name = "body"
 width = 1.0
 
 [sub_resource type="Resource" id="Resource_iafqg"]
 script = ExtResource("1_867x6")
-layer_kind = 0
 layer_name = "hand"
 width = 1.0
 

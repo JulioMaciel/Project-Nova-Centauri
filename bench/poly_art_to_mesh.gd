@@ -43,25 +43,13 @@ static func to_array_mesh(art: Resource) -> ArrayMesh:
 	return mesh
 
 
-static func _collect_indices(art: Resource, polygon: PackedVector2Array) -> PackedInt32Array:
+static func _collect_indices(art: Resource, _polygon: PackedVector2Array) -> PackedInt32Array:
 	var out := PackedInt32Array()
-	# Blender layers: each entry is already a 3-vertex triangle.
 	for tri in art.blender_layer:
 		if tri.size() >= 3:
 			out.append(tri[0])
 			out.append(tri[1])
 			out.append(tri[2])
-	# Polygon layers: each entry is an N-vertex closed outline — triangulate it.
-	for outline in art.polygon_layers:
-		if outline.size() < 3:
-			continue
-		var local_pts := PackedVector2Array()
-		local_pts.resize(outline.size())
-		for i in outline.size():
-			local_pts[i] = polygon[outline[i]]
-		var local_tris := Geometry2D.triangulate_polygon(local_pts)
-		for li in local_tris:
-			out.append(outline[li])  # local outline index → global vertex index
 	return out
 
 
@@ -120,7 +108,7 @@ static func build_render_plan(art: Resource) -> Dictionary:
 	var eye_mask: PackedInt32Array = PackedInt32Array()
 	var iris_rule: PolyPlusColorRule = null
 	var iris_param := ""
-	# tint entry: { role_name, rule, tris, layer_kind:int, layer_name:String }
+	# tint entry: { role_name, rule, tris, layer_name:String }
 	var tint_parts: Array = []
 	for region in art.regions:
 		if region == null or region.role_name == "":
@@ -141,7 +129,7 @@ static func build_render_plan(art: Resource) -> Dictionary:
 				iris_param = region.role_name
 		elif role.is_tint_behavior():
 			tint_parts.append({ "role_name": region.role_name, "rule": role.rule, "tris": tris,
-				"layer_kind": int(region.layer_kind), "layer_name": String(region.layer_name) })
+				"layer_name": String(region.layer_name) })
 
 	var static_claimed := {}
 	for p in tint_parts:
@@ -164,7 +152,7 @@ static func build_render_plan(art: Resource) -> Dictionary:
 			group_count = g + 1
 	for g in group_count:
 		var g_name: String = String(blender_names[g]) if g < blender_names.size() and String(blender_names[g]) != "" \
-				else ("Blender" if g == 0 else "Blender %d" % (g + 1))
+				else ("Layer" if g == 0 else "Layer %d" % (g + 1))
 		var layer_static: Array = []
 		for i in blender_entries.size():
 			var grp: int = groups[i] if i < groups.size() else 0
@@ -180,48 +168,12 @@ static func build_render_plan(art: Resource) -> Dictionary:
 			plan.parts.append({ "kind": "static", "role_name": "", "name": "static_b%d" % g,
 				"mesh": _submesh(polygon, colors, uvs, layer_static, null), "rule": null })
 		for tp in tint_parts:
-			if tp.layer_kind == PolyPlusRegion.LAYER_KIND_BLENDER and tp.layer_name == g_name:
+			if tp.layer_name == g_name:
 				plan.parts.append({ "kind": "tint", "role_name": tp.role_name, "name": tp.role_name,
 					"mesh": _submesh(polygon, colors, uvs, tp.tris, null), "rule": tp.rule })
-		var bm := _border_mesh_for_layer(art, PolyPlusRegion.LAYER_KIND_BLENDER, g_name)
+		var bm := _border_mesh_for_layer(art, g_name)
 		if bm != null:
 			plan.parts.append({ "kind": "border", "role_name": "", "name": "border_b%d" % g,
-				"mesh": bm, "rule": null })
-
-	# --- Polygon layers ---
-	var poly_entries: Array = art.polygon_layers
-	var poly_names: Array = art.polygon_layer_names
-	var mirror_on: bool = bool(art.mirror_enabled)
-	var mirror_axis: float = float(art.mirror_axis_x)
-	var auth_pos := 0
-	var li := 0
-	while li < poly_entries.size():
-		var loop: PackedInt32Array = poly_entries[li]
-		var p_name: String = String(poly_names[auth_pos]) if auth_pos < poly_names.size() and String(poly_names[auth_pos]) != "" \
-				else "Polygon #%d" % auth_pos
-		auth_pos += 1
-		# Gather triangles for this auth entry + any immediately following mirror entries.
-		var layer_tris: Array = _triangulate_outline(loop, polygon)
-		li += 1
-		while li < poly_entries.size() and mirror_on \
-				and PolyLayerBorder._is_mirror_outline(polygon, poly_entries[li], mirror_axis):
-			for t in _triangulate_outline(poly_entries[li], polygon):
-				layer_tris.append(t)
-			li += 1
-		var layer_static: Array = []
-		for t in layer_tris:
-			if not static_claimed.has(_tri_key(t)):
-				layer_static.append(t)
-		if not layer_static.is_empty():
-			plan.parts.append({ "kind": "static", "role_name": "", "name": "static_p%d" % (auth_pos - 1),
-				"mesh": _submesh(polygon, colors, uvs, layer_static, null), "rule": null })
-		for tp in tint_parts:
-			if tp.layer_kind == PolyPlusRegion.LAYER_KIND_POLYGON and tp.layer_name == p_name:
-				plan.parts.append({ "kind": "tint", "role_name": tp.role_name, "name": tp.role_name,
-					"mesh": _submesh(polygon, colors, uvs, tp.tris, null), "rule": tp.rule })
-		var bm := _border_mesh_for_layer(art, PolyPlusRegion.LAYER_KIND_POLYGON, p_name)
-		if bm != null:
-			plan.parts.append({ "kind": "border", "role_name": "", "name": "border_p%d" % (auth_pos - 1),
 				"mesh": bm, "rule": null })
 
 	# Eye at the end — typically one specific layer but safe to draw last since
@@ -234,8 +186,8 @@ static func build_render_plan(art: Resource) -> Dictionary:
 
 
 # ArrayMesh for one specific layer's border, or null if none / disabled.
-static func _border_mesh_for_layer(art: Resource, layer_kind: int, layer_name: String) -> ArrayMesh:
-	var geo := PolyLayerBorder.build_single_layer_border(art, layer_kind, layer_name)
+static func _border_mesh_for_layer(art: Resource, layer_name: String) -> ArrayMesh:
+	var geo := PolyLayerBorder.build_single_layer_border(art, layer_name)
 	var verts: PackedVector2Array = geo.verts
 	if verts.is_empty():
 		return null
@@ -253,53 +205,27 @@ static func _border_mesh_for_layer(art: Resource, layer_kind: int, layer_name: S
 # Triangles (global vertex triples) owned by a region's target layer.
 static func _region_triangles(art: Resource, region) -> Array:
 	var out: Array = []
-	if region.layer_kind == PolyPlusRegion.LAYER_KIND_BLENDER:
-		var g: int = (art.blender_layer_names as Array).find(region.layer_name)
-		if g < 0:
-			return out
-		var groups: PackedInt32Array = art.blender_layer_groups
-		var bl: Array = art.blender_layer
-		for i in bl.size():
-			var grp: int = groups[i] if i < groups.size() else 0
-			if grp != g:
-				continue
-			var tri: PackedInt32Array = bl[i]
-			if tri.size() >= 3:
-				out.append(PackedInt32Array([tri[0], tri[1], tri[2]]))
-	else:
-		var li: int = (art.polygon_layer_names as Array).find(region.layer_name)
-		if li < 0 or li >= (art.polygon_layers as Array).size():
-			return out
-		out = _triangulate_outline(art.polygon_layers[li], art.polygon)
+	var g: int = (art.blender_layer_names as Array).find(region.layer_name)
+	if g < 0:
+		return out
+	var groups: PackedInt32Array = art.blender_layer_groups
+	var bl: Array = art.blender_layer
+	for i in bl.size():
+		var grp: int = groups[i] if i < groups.size() else 0
+		if grp != g:
+			continue
+		var tri: PackedInt32Array = bl[i]
+		if tri.size() >= 3:
+			out.append(PackedInt32Array([tri[0], tri[1], tri[2]]))
 	return out
 
 
-# Every renderable triangle in the art (Blender tris + triangulated outlines).
-static func _all_triangles(art: Resource, polygon: PackedVector2Array) -> Array:
+# Every renderable triangle in the art.
+static func _all_triangles(art: Resource, _polygon: PackedVector2Array) -> Array:
 	var out: Array = []
 	for tri in art.blender_layer:
 		if tri.size() >= 3:
 			out.append(PackedInt32Array([tri[0], tri[1], tri[2]]))
-	for outline in art.polygon_layers:
-		for t in _triangulate_outline(outline, polygon):
-			out.append(t)
-	return out
-
-
-static func _triangulate_outline(outline: PackedInt32Array, polygon: PackedVector2Array) -> Array:
-	var out: Array = []
-	if outline.size() < 3:
-		return out
-	var local := PackedVector2Array()
-	local.resize(outline.size())
-	for i in outline.size():
-		local[i] = polygon[outline[i]]
-	var local_tris := Geometry2D.triangulate_polygon(local)
-	var k := 0
-	while k + 2 < local_tris.size():
-		out.append(PackedInt32Array([
-			outline[local_tris[k]], outline[local_tris[k + 1]], outline[local_tris[k + 2]]]))
-		k += 3
 	return out
 
 

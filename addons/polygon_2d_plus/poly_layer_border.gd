@@ -237,11 +237,11 @@ static func stitch_segments(segments: PackedInt32Array) -> Array:
 # bordered from their own outlines; Blender groups span both halves at once).
 # Border geometry for a single named layer. Used by PolyArtToMesh to interleave
 # each layer's border with its fill in Z order instead of one combined mesh.
-static func build_single_layer_border(art: Resource, layer_kind: int, layer_name: String) -> Dictionary:
+static func build_single_layer_border(art: Resource, layer_name: String) -> Dictionary:
 	var out := _empty()
 	if art == null:
 		return out
-	var style = art.find_layer_border(layer_kind, layer_name)
+	var style = art.find_layer_border(layer_name)
 	if style == null or not style.enabled or style.width <= 0.0:
 		return out
 	var polygon: PackedVector2Array = art.polygon
@@ -250,34 +250,20 @@ static func build_single_layer_border(art: Resource, layer_kind: int, layer_name
 	var mirror_on: bool = bool(art.mirror_enabled)
 	var axis: float = float(art.mirror_axis_x)
 	var clip: float = axis if mirror_on else NAN
-	if layer_kind == PolyPlusRegion.LAYER_KIND_POLYGON:
-		var names: Array = art.polygon_layer_names
-		var auth_pos := 0
-		var found_auth := false
-		for entry in art.polygon_layers:
-			var loop: PackedInt32Array = entry
-			var is_mirror: bool = mirror_on and _is_mirror_outline(polygon, loop, axis)
-			if not is_mirror:
-				var nm: String = String(names[auth_pos]) if auth_pos < names.size() and String(names[auth_pos]) != "" else "Polygon #%d" % auth_pos
-				auth_pos += 1
-				found_auth = (nm == layer_name)
-			if found_auth:
-				_append(out, build_loop_border(polygon, loop, style.width, style.color, clip))
-	else:  # BLENDER
-		var g: int = (art.blender_layer_names as Array).find(layer_name)
-		if g < 0:
-			return out
-		var groups: PackedInt32Array = art.blender_layer_groups
-		var tris := []
-		for idx in (art.blender_layer as Array).size():
-			var grp: int = groups[idx] if idx < groups.size() else 0
-			if grp != g:
-				continue
-			var tri: PackedInt32Array = art.blender_layer[idx]
-			if tri.size() >= 3:
-				tris.append(tri)
-		for loop in boundary_loops(tris):
-			_append(out, build_loop_border(polygon, loop, style.width, style.color, clip))
+	var g: int = (art.blender_layer_names as Array).find(layer_name)
+	if g < 0:
+		return out
+	var groups: PackedInt32Array = art.blender_layer_groups
+	var tris := []
+	for idx in (art.blender_layer as Array).size():
+		var grp: int = groups[idx] if idx < groups.size() else 0
+		if grp != g:
+			continue
+		var tri: PackedInt32Array = art.blender_layer[idx]
+		if tri.size() >= 3:
+			tris.append(tri)
+	for loop in boundary_loops(tris):
+		_append(out, build_loop_border(polygon, loop, style.width, style.color, clip))
 	return out
 
 
@@ -291,32 +277,9 @@ static func build_art_border(art: Resource) -> Dictionary:
 	var mirror_on: bool = bool(art.mirror_enabled)
 	var axis: float = float(art.mirror_axis_x)
 	var clip: float = axis if mirror_on else NAN
-
-	# --- Polygon layers: one border per entry (authoritative + baked mirror).
-	# A mirror entry immediately follows its authoritative source, so we carry the
-	# last authoritative style forward to it.
-	var names: Array = art.polygon_layer_names
-	var auth_pos := 0
-	var last_style: PolyPlusLayerBorder = null
-	for entry in art.polygon_layers:
-		var loop: PackedInt32Array = entry
-		var style: PolyPlusLayerBorder
-		if mirror_on and _is_mirror_outline(polygon, loop, axis):
-			style = last_style
-		else:
-			var nm: String = String(names[auth_pos]) if auth_pos < names.size() and String(names[auth_pos]) != "" else "Polygon #%d" % auth_pos
-			auth_pos += 1
-			style = art.find_layer_border(PolyPlusRegion.LAYER_KIND_POLYGON, nm)
-			last_style = style
-		if style != null and style.enabled and style.width > 0.0:
-			_append(out, build_loop_border(polygon, loop, style.width, style.color, clip))
-
-	# --- Blender layers: silhouette of ALL the group's triangles (both halves).
 	var groups: PackedInt32Array = art.blender_layer_groups
 	for style in art.layer_borders:
 		if style == null or not style.enabled or style.width <= 0.0:
-			continue
-		if style.layer_kind != PolyPlusRegion.LAYER_KIND_BLENDER:
 			continue
 		var g: int = (art.blender_layer_names as Array).find(style.layer_name)
 		if g < 0:
@@ -332,22 +295,6 @@ static func build_art_border(art: Resource) -> Dictionary:
 		for loop in boundary_loops(tris):
 			_append(out, build_loop_border(polygon, loop, style.width, style.color, clip))
 	return out
-
-
-# True iff every vertex of the loop is on the axis or strictly to its right (with
-# at least one strictly right) — i.e. a read-only baked mirror copy. Mirrors
-# EditSession.is_mirror_entry without needing a live session.
-static func _is_mirror_outline(polygon: PackedVector2Array, loop: PackedInt32Array, axis: float) -> bool:
-	var any_right := false
-	for vi in loop:
-		if vi < 0 or vi >= polygon.size():
-			continue
-		var dx: float = polygon[vi].x - axis
-		if dx < -AXIS_EPS:
-			return false
-		if dx > AXIS_EPS:
-			any_right = true
-	return any_right
 
 
 static func _empty() -> Dictionary:

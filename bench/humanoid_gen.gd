@@ -71,16 +71,23 @@ static func generate() -> Resource:
 	art.polygon = b.polygon
 	art.vertex_colors = b.colors
 	art.uv = b.uv
-	art.polygon_layers = b.layers
-	art.polygon_layer_names = b.names
-	# A face needs at least one Blender layer slot to satisfy legacy expectations,
-	# but no Blender triangles here — leave them empty. Typed locals: assigning a
-	# bare `[]` literal to a typed Array[...] property is rejected at runtime.
-	var empty_bl: Array[PackedInt32Array] = []
-	var bl_names: Array[String] = ["Blender"]
-	art.blender_layer = empty_bl
-	art.blender_layer_groups = PackedInt32Array()
-	art.blender_layer_names = bl_names
+	# Triangulate each outline into blender triangles, one group per named layer.
+	var tris: Array[PackedInt32Array] = []
+	var groups := PackedInt32Array()
+	for g in b.layers.size():
+		var outline: PackedInt32Array = b.layers[g]
+		var local_pts := PackedVector2Array()
+		for vi: int in outline:
+			local_pts.push_back(b.polygon[vi])
+		var local_tris: PackedInt32Array = Geometry2D.triangulate_polygon(local_pts)
+		var k := 0
+		while k + 2 < local_tris.size():
+			tris.append(PackedInt32Array([outline[local_tris[k]], outline[local_tris[k + 1]], outline[local_tris[k + 2]]]))
+			groups.append(g)
+			k += 3
+	art.blender_layer = tris
+	art.blender_layer_groups = groups
+	art.blender_layer_names = b.names
 
 	# Define this art's roles (inline, per-art): two Tint roles + the eye family.
 	# A plant art would simply define different roles and no eye roles at all.
@@ -92,17 +99,16 @@ static func generate() -> Resource:
 	art.add_role("eyelid", PolyRole.Behavior.EYE_EYELID)
 
 	# Tag layers → roles.
-	var pk := PolyRegion.LAYER_KIND_POLYGON
-	art.set_region_role(pk, "skin", "skin")
-	art.set_region_role(pk, "hair", "hair")
-	art.set_region_role(pk, "eye_white_L", "sclera")
-	art.set_region_role(pk, "eye_white_R", "sclera")
-	art.set_region_role(pk, "iris_L", "iris")
-	art.set_region_role(pk, "iris_R", "iris")
-	art.set_region_role(pk, "pupil_L", "pupil")
-	art.set_region_role(pk, "pupil_R", "pupil")
-	art.set_region_role(pk, "eyelid_L", "eyelid")
-	art.set_region_role(pk, "eyelid_R", "eyelid")
+	art.set_region_role("skin", "skin")
+	art.set_region_role("hair", "hair")
+	art.set_region_role("eye_white_L", "sclera")
+	art.set_region_role("eye_white_R", "sclera")
+	art.set_region_role("iris_L", "iris")
+	art.set_region_role("iris_R", "iris")
+	art.set_region_role("pupil_L", "pupil")
+	art.set_region_role("pupil_R", "pupil")
+	art.set_region_role("eyelid_L", "eyelid")
+	art.set_region_role("eyelid_R", "eyelid")
 	return art
 
 

@@ -26,10 +26,6 @@ class_name PolyPlusArt extends Resource
 # One display name per Blender layer (index = Blender-layer group). Defaults
 # to ["Blender"] for a single-layer / legacy resource.
 @export var blender_layer_names: Array[String] = []
-# Each entry is an N-vertex `PackedInt32Array` (a closed-loop Polygon outline).
-@export var polygon_layers: Array[PackedInt32Array] = []
-# Parallel to `polygon_layers`: one display name per Polygon layer.
-@export var polygon_layer_names: Array[String] = []
 
 # Runtime-colour ROLES for the character-colour system, defined per-art (a plant
 # defines "leaf"/"stem"; a humanoid "skin"/"hair"/eye roles). Each role = name +
@@ -43,18 +39,13 @@ class_name PolyPlusArt extends Resource
 
 # Per-layer EXTERNAL borders (crisp mitered outward stroke; width + colour per
 # layer). Bound to layers by NAME like `regions` so they survive reorder/delete.
-# Polygon and Blender layers. See `poly_plus_layer_border.gd`.
+# See `poly_plus_layer_border.gd`.
 @export var layer_borders: Array[PolyPlusLayerBorder] = []
 
 
-# Backward-compat shim: pre-rename `.tres` files serialized these arrays as
-# `tri_layer` / `poly_layers`. Route those names to the new fields on load.
 func _set(p: StringName, v) -> bool:
 	if p == &"tri_layer":
 		blender_layer = v
-		return true
-	if p == &"poly_layers":
-		polygon_layers = v
 		return true
 	return false
 
@@ -83,8 +74,6 @@ func render_polygons() -> Array:
 	var out: Array = []
 	for tri in blender_layer:
 		out.append(tri)
-	for poly in polygon_layers:
-		out.append(poly)
 	return out
 
 
@@ -151,36 +140,34 @@ func _unique_role_name(base: String) -> String:
 
 # ---- Regions (bind a named layer to one of `roles`).
 
-# The region targeting (kind, layer_name), or null if the layer has none yet.
-func find_region(layer_kind: int, layer_name: String) -> PolyPlusRegion:
+# The region for `layer_name`, or null if the layer has none yet.
+func find_region(layer_name: String) -> PolyPlusRegion:
 	for r in regions:
-		if r != null and r.layer_kind == layer_kind and r.layer_name == layer_name:
+		if r != null and r.layer_name == layer_name:
 			return r
 	return null
 
 
 # Find-or-create the (unroled) region for a layer so the editor can assign a role.
-func ensure_region(layer_kind: int, layer_name: String) -> PolyPlusRegion:
-	var existing := find_region(layer_kind, layer_name)
+func ensure_region(layer_name: String) -> PolyPlusRegion:
+	var existing := find_region(layer_name)
 	if existing != null:
 		return existing
 	var r := PolyPlusRegion.new()
-	r.layer_kind = layer_kind
 	r.layer_name = layer_name
 	regions.append(r)
 	return r
 
 
 # Assign (or clear, with "") the active layer's role.
-func set_region_role(layer_kind: int, layer_name: String, role_name: String) -> void:
-	ensure_region(layer_kind, layer_name).role_name = role_name
+func set_region_role(layer_name: String, role_name: String) -> void:
+	ensure_region(layer_name).role_name = role_name
 
 
-# Keep region bindings valid when a layer is renamed (the editor calls this from
-# its rename hook so a tagged layer doesn't orphan its role).
-func rename_region_layer(layer_kind: int, old_name: String, new_name: String) -> void:
+# Keep region bindings valid when a layer is renamed.
+func rename_region_layer(old_name: String, new_name: String) -> void:
 	for r in regions:
-		if r != null and r.layer_kind == layer_kind and r.layer_name == old_name:
+		if r != null and r.layer_name == old_name:
 			r.layer_name = new_name
 
 
@@ -191,49 +178,44 @@ func prune_orphan_regions() -> void:
 	for r in regions:
 		if r == null:
 			continue
-		if r.layer_kind == PolyPlusRegion.LAYER_KIND_BLENDER:
-			if r.layer_name in blender_layer_names:
-				kept.append(r)
-		elif r.layer_name in polygon_layer_names:
+		if r.layer_name in blender_layer_names:
 			kept.append(r)
 	regions = kept
 
 
 # ---- Layer borders (per-layer external stroke; bound to a layer by name).
 
-# The border style for (kind, layer_name), or null if the layer has none.
-func find_layer_border(layer_kind: int, layer_name: String) -> PolyPlusLayerBorder:
+# The border style for `layer_name`, or null if the layer has none.
+func find_layer_border(layer_name: String) -> PolyPlusLayerBorder:
 	for b in layer_borders:
-		if b != null and b.layer_kind == layer_kind and b.layer_name == layer_name:
+		if b != null and b.layer_name == layer_name:
 			return b
 	return null
 
 
 # Find-or-create the border style for a layer so the editor can edit it.
-func ensure_layer_border(layer_kind: int, layer_name: String) -> PolyPlusLayerBorder:
-	var existing := find_layer_border(layer_kind, layer_name)
+func ensure_layer_border(layer_name: String) -> PolyPlusLayerBorder:
+	var existing := find_layer_border(layer_name)
 	if existing != null:
 		return existing
 	var b := PolyPlusLayerBorder.new()
-	b.layer_kind = layer_kind
 	b.layer_name = layer_name
 	layer_borders.append(b)
 	return b
 
 
 # Set the active layer's border properties (creates the style if needed).
-func set_layer_border(layer_kind: int, layer_name: String, enabled: bool, width: float, color: Color) -> void:
-	var b := ensure_layer_border(layer_kind, layer_name)
+func set_layer_border(layer_name: String, enabled: bool, width: float, color: Color) -> void:
+	var b := ensure_layer_border(layer_name)
 	b.enabled = enabled
 	b.width = width
 	b.color = color
 
 
-# Keep border bindings valid when a layer is renamed (editor calls this from its
-# rename hook, alongside `rename_region_layer`).
-func rename_layer_border_layer(layer_kind: int, old_name: String, new_name: String) -> void:
+# Keep border bindings valid when a layer is renamed.
+func rename_layer_border_layer(old_name: String, new_name: String) -> void:
 	for b in layer_borders:
-		if b != null and b.layer_kind == layer_kind and b.layer_name == old_name:
+		if b != null and b.layer_name == old_name:
 			b.layer_name = new_name
 
 
@@ -244,10 +226,7 @@ func prune_orphan_layer_borders() -> void:
 	for b in layer_borders:
 		if b == null:
 			continue
-		if b.layer_kind == PolyPlusRegion.LAYER_KIND_BLENDER:
-			if b.layer_name in blender_layer_names:
-				kept.append(b)
-		elif b.layer_name in polygon_layer_names:
+		if b.layer_name in blender_layer_names:
 			kept.append(b)
 	layer_borders = kept
 
@@ -258,8 +237,5 @@ func prune_orphan_layer_borders() -> void:
 func is_vertex_referenced(vertex_idx: int) -> bool:
 	for tri in blender_layer:
 		if tri.has(vertex_idx):
-			return true
-	for poly in polygon_layers:
-		if poly.has(vertex_idx):
 			return true
 	return false

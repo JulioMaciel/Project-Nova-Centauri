@@ -51,15 +51,6 @@ static func commit_new_triangle(session, world_center: Vector2, size: float) -> 
 	return true
 
 
-# ---- Tri Poly : new Polygon layer pre-seeded as a triangle --------------
-
-static func commit_new_poly_triangle(session, world_center: Vector2, size: float) -> bool:
-	if not session.has_target():
-		return false
-	session.add_polygon_layer(world_center, size)
-	return true
-
-
 # ---- Y : stitch new vertex into existing edge ---------------------------
 
 # Canonical (order-independent) key for an undirected vertex pair.
@@ -74,12 +65,7 @@ static func _edge_key_int(a: int, b: int) -> String:
 static func _blender_boundary_keys(session) -> Dictionary:
 	var counts: Dictionary = {}
 	var polys: Array = session.current_polygons()
-	var kind: PackedByteArray = session.layer_kind
 	for entry_idx in polys.size():
-		if entry_idx >= kind.size() or kind[entry_idx] != session.LAYER_KIND_BLENDER:
-			continue
-		# Hidden layers aren't part of the visible silhouette: skip them so an
-		# edge they share with a visible triangle still reads as a boundary edge.
 		if session.is_entry_hidden(entry_idx):
 			continue
 		var tri = polys[entry_idx]
@@ -100,17 +86,13 @@ static func find_nearest_edge_world(session, world_pos: Vector2, max_world_dist:
 		return -1
 	var pts: PackedVector2Array = session.current_polygon()
 	var ec: int = session.edge_count()
-	var kind: PackedByteArray = session.layer_kind
 	var boundary: Dictionary = _blender_boundary_keys(session)
 	var best := -1
 	var best_dist := max_world_dist
 	for e in ec:
-		# Stitch attaches to existing Tri triangles only. The edge cache
-		# spans every layer, so filter out edges owned by Polygon outlines.
 		var entry: int = session.layer_for_edge(e)
-		if entry < 0 or entry >= kind.size() or kind[entry] != session.LAYER_KIND_BLENDER:
+		if entry < 0:
 			continue
-		# Hidden layers are non-interactive: never target their edges for a stitch.
 		if session.is_entry_hidden(entry):
 			continue
 		# Only snap to edges that belong to the currently active layer.
