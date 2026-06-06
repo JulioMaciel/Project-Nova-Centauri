@@ -187,44 +187,80 @@ static func _stage_pair_remap(session, ur: EditorUndoRedoManager, table: PackedI
 	ur.add_undo_method(session, "_apply_paired_state", old_pairs)
 
 
-# ---- Triangle Cut: each triangle gets its own vertex copies --------------
-# Rebuilds polygon + polygons so no two triangles share a vertex. Useful for
-# per-face color editing (each face's verts can be painted independently).
+# ---- Extract Triangles: detach each SELECTED triangle into its own verts --
+# For every selected face, replace its 3 vertex references with fresh unique
+# copies appended at the tail, so no two triangles — not even two adjacent
+# selected ones — share a vertex. Useful for per-face color editing (each
+# face's verts can be painted independently). Unselected triangles are left
+# untouched, so their indices (and any vertex_pairs referencing them) stay
+# valid; that's why this op needs no pair remap. Empty selection is a no-op.
 static func triangle_cut(session) -> bool:
 	if not session.has_target() or not session.is_triangle_bag():
 		return false
+	if session.edit_mode != session.MODE_FACE:
+		return false
+	var sel_faces: PackedInt32Array = session.selected_faces
+	if sel_faces.is_empty():
+		return false
+
 	var pts_old: PackedVector2Array = session.current_polygon()
 	var colors_old: PackedColorArray = session.current_vertex_colors()
 	var uvs_old: PackedVector2Array = session.current_uv()
 	var polys_old: Array = session.current_polygons()
 	var default_color: Color = session.current_default_color()
 
-	var new_pts := PackedVector2Array()
-	var new_colors := PackedColorArray()
-	var new_uvs := PackedVector2Array()
-	var new_polys: Array = []
-
-	for p in polys_old:
-		if not (p is PackedInt32Array) or p.size() != 3:
-			continue
-		var t := PackedInt32Array()
-		for v in p:
-			if v < 0 or v >= pts_old.size():
-				continue
-			t.push_back(new_pts.size())
-			new_pts.push_back(pts_old[v])
-			if v < colors_old.size():
-				new_colors.push_back(colors_old[v])
-			else:
-				new_colors.push_back(default_color)
-			if uvs_old.size() > 0:
-				new_uvs.push_back(uvs_old[v] if v < uvs_old.size() else Vector2.ZERO)
-		if t.size() == 3:
-			new_polys.append(t)
-
-	if new_pts.size() == pts_old.size() and new_polys.size() == polys_old.size():
-		# No sharing existed — nothing to do.
+	# Resolve the selected faces to polygon-entry indices.
+	var sel_entry_set: Dictionary = {}
+	for f in sel_faces:
+		var entry_idx: int = session.layer_for_face(int(f))
+		if entry_idx >= 0:
+			sel_entry_set[entry_idx] = true
+	if sel_entry_set.is_empty():
 		return false
+
+	# Reference-count every vertex across all triangle entries; a selected
+	# triangle only needs detaching if one of its verts is shared (used > once).
+	var ref_count: Dictionary = {}
+	for i in polys_old.size():
+		var pc: Variant = polys_old[i]
+		if pc is PackedInt32Array and (pc as PackedInt32Array).size() == 3:
+			for v in (pc as PackedInt32Array):
+				ref_count[v] = int(ref_count.get(v, 0)) + 1
+	var needs_work := false
+	for i in sel_entry_set.keys():
+		var ps: Variant = polys_old[int(i)]
+		if ps is PackedInt32Array and (ps as PackedInt32Array).size() == 3:
+			for v in (ps as PackedInt32Array):
+				if int(ref_count.get(v, 0)) > 1:
+					needs_work = true
+					break
+		if needs_work:
+			break
+	if not needs_work:
+		return false  # selection is already fully independent
+
+	# Keep all originals; each selected triangle gets brand-new appended copies.
+	var new_pts: PackedVector2Array = pts_old.duplicate()
+	var new_colors: PackedColorArray = colors_old.duplicate()
+	var new_uvs: PackedVector2Array = uvs_old.duplicate()
+
+	var new_polys: Array = []
+	var new_groups := PackedInt32Array()
+	for i in polys_old.size():
+		var p: Variant = polys_old[i]
+		if sel_entry_set.has(i) and (p is PackedInt32Array) and (p as PackedInt32Array).size() == 3:
+			var nt := PackedInt32Array()
+			for v in (p as PackedInt32Array):
+				var src: int = v
+				nt.push_back(new_pts.size())
+				new_pts.push_back(pts_old[src] if src >= 0 and src < pts_old.size() else Vector2.ZERO)
+				new_colors.push_back(colors_old[src] if src >= 0 and src < colors_old.size() else default_color)
+				if uvs_old.size() > 0:
+					new_uvs.push_back(uvs_old[src] if src >= 0 and src < uvs_old.size() else Vector2.ZERO)
+			new_polys.append(nt)
+		else:
+			new_polys.append(p if not (p is PackedInt32Array) else (p as PackedInt32Array).duplicate())
+		new_groups.append(session.group_of_entry(i))
 
 	var ur: EditorUndoRedoManager = session.undo_redo
 	var action_name := "PolyPlus: Extract Triangles"
@@ -233,9 +269,8 @@ static func triangle_cut(session) -> bool:
 	session.stage_vertex_colors_change(ur, new_colors, colors_old)
 	if uvs_old.size() > 0:
 		session.stage_uv_change(ur, new_uvs, uvs_old)
-	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind)
+	session.stage_polygons_change(ur, new_polys, polys_old, session.layer_kind, session.layer_kind, false, new_groups)
 	ur.commit_action()
-	session.clear_selection()
 	session.notify_polygon_mutated(action_name)
 	return true
 
@@ -321,6 +356,107 @@ static func merge_selected_verts(session) -> bool:
 	if uvs_old.size() > 0:
 		session.stage_uv_change(ur, new_uvs, uvs_old)
 	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind, false, new_groups)
+	ur.commit_action()
+	session.clear_selection()
+	session.notify_polygon_mutated(action_name)
+	return true
+
+
+# ---- Weld Vertices: collapse coincident selected verts into shared verts ---
+# Unlike merge_selected_verts (which averages ALL selected verts into one
+# position), weld groups the selection by position and fuses only those that
+# already sit on top of each other. Triangle face shapes are preserved exactly
+# — the only change is that the duplicated, separately-stored vertices become a
+# single shared index. The kept vertex keeps its original position; any triangle
+# that collapses to a degenerate (two welded corners) is dropped.
+static func weld_selected_verts(session) -> bool:
+	if not session.has_target():
+		return false
+	if session.edit_mode != session.MODE_VERTEX:
+		return false
+	var sel: PackedInt32Array = session.selected_vertices
+	if sel.size() < 2:
+		return false
+
+	var pts_old: PackedVector2Array = session.current_polygon()
+	var n: int = pts_old.size()
+	var colors_old: PackedColorArray = session.current_vertex_colors()
+	var uvs_old: PackedVector2Array = session.current_uv()
+	var polys_old: Array = session.current_polygons()
+
+	# Bucket selected vertices by quantized position so floating-point jitter
+	# doesn't keep visually-coincident verts apart. The first index seen for a
+	# bucket becomes the keeper; later ones weld onto it.
+	const WELD_EPSILON := 0.001
+	var buckets: Dictionary = {}
+	var weld_to := PackedInt32Array()
+	weld_to.resize(n)
+	for i in n:
+		weld_to[i] = i
+	for v in sel:
+		var idx: int = v
+		if idx < 0 or idx >= n:
+			continue
+		var p: Vector2 = pts_old[idx]
+		var key: String = "%d_%d" % [roundi(p.x / WELD_EPSILON), roundi(p.y / WELD_EPSILON)]
+		if buckets.has(key):
+			weld_to[idx] = int(buckets[key])
+		else:
+			buckets[key] = idx
+
+	var dropped: Dictionary = {}
+	for i in n:
+		if weld_to[i] != i:
+			dropped[i] = true
+	if dropped.is_empty():
+		return false  # no two selected verts shared a position
+
+	# Compact: keepers retain their original position; dropped indices alias to
+	# their keeper's new index.
+	var remap := PackedInt32Array()
+	remap.resize(n)
+	var new_pts := PackedVector2Array()
+	var new_colors := PackedColorArray()
+	var new_uvs := PackedVector2Array()
+	for i in n:
+		if dropped.has(i):
+			remap[i] = -1
+		else:
+			remap[i] = new_pts.size()
+			new_pts.push_back(pts_old[i])
+			if i < colors_old.size():
+				new_colors.push_back(colors_old[i])
+			if i < uvs_old.size():
+				new_uvs.push_back(uvs_old[i])
+	for i in n:
+		if dropped.has(i):
+			remap[i] = remap[weld_to[i]]
+
+	var new_polys: Array = []
+	var new_kind := PackedByteArray()
+	var new_groups := PackedInt32Array()
+	for entry_idx in polys_old.size():
+		var p: Variant = polys_old[entry_idx]
+		if not (p is PackedInt32Array):
+			continue
+		if (p as PackedInt32Array).size() != 3:
+			continue  # skip non-triangle entries
+		var nt := PackedInt32Array([remap[p[0]], remap[p[1]], remap[p[2]]])
+		if nt[0] == nt[1] or nt[1] == nt[2] or nt[0] == nt[2]:
+			continue  # degenerate, drop
+		new_polys.append(nt)
+		new_kind.append(session.LAYER_KIND_BLENDER)
+		new_groups.append(session.group_of_entry(entry_idx))
+
+	var ur: EditorUndoRedoManager = session.undo_redo
+	var action_name := "PolyPlus: Weld Vertices"
+	ur.create_action(action_name)
+	session.stage_polygon_change(ur, new_pts, pts_old)
+	session.stage_vertex_colors_change(ur, new_colors, colors_old)
+	if uvs_old.size() > 0:
+		session.stage_uv_change(ur, new_uvs, uvs_old)
+	session.stage_polygons_change(ur, new_polys, polys_old, new_kind, session.layer_kind, false, new_groups)
+	_stage_pair_remap(session, ur, remap)
 	ur.commit_action()
 	session.clear_selection()
 	session.notify_polygon_mutated(action_name)

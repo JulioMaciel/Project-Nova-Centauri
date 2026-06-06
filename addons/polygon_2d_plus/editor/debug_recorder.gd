@@ -237,6 +237,7 @@ func _build_header(art_name: String) -> Dictionary:
 			"frame_size": "Authoring frame edge length in pixels (square).",
 			"mirror_enabled": "If true, the right half of the frame is an auto-mirror of the left.",
 			"mirror_axis_x": "X coordinate of the mirror axis (in frame-local px).",
+			"vertex_pairs": "Flat [a0, b0, a1, b1, ...] move-together vertex pairs (indices into polygon, each a < b). Ops that rewrite vertex indices must remap these; a stale entry pointing past the polygon bounds is the signature of a missed remap.",
 		},
 		"session_schema": {
 			"edit_mode": "0 = vertex, 1 = edge, 2 = face — the editor's current selection mode.",
@@ -264,6 +265,7 @@ func _serialize_art(art: Resource) -> Dictionary:
 		"frame_size": int(art.frame_size),
 		"mirror_enabled": art.mirror_enabled,
 		"mirror_axis_x": _sf(art.mirror_axis_x),
+		"vertex_pairs": Array(art.vertex_pairs),
 	}
 
 

@@ -40,6 +40,35 @@ static func implied_vertex_set_for_hit(session, hit_index: int) -> PackedInt32Ar
 	return out
 
 
+## Paint all currently-selected handles with `color`. Called when the paint
+## toggle is activated while handles are already selected.
+static func paint_selection(session, color: Color) -> bool:
+	var selection: PackedInt32Array = session.current_selection()
+	if selection.is_empty():
+		return false
+	var n: int = session.vertex_count()
+	var vertex_indices := PackedInt32Array()
+	match session.edit_mode:
+		session.MODE_VERTEX:
+			vertex_indices = selection.duplicate()
+		session.MODE_EDGE:
+			for edge_idx: int in selection:
+				if edge_idx < session.edge_count():
+					var ep: Vector2i = session.edge_endpoints(edge_idx)
+					if ep.x >= 0 and ep.x < n and not _array_has_int(vertex_indices, ep.x):
+						vertex_indices.push_back(ep.x)
+					if ep.y >= 0 and ep.y < n and ep.y != ep.x and not _array_has_int(vertex_indices, ep.y):
+						vertex_indices.push_back(ep.y)
+		session.MODE_FACE:
+			for face_idx: int in selection:
+				if face_idx < session.face_count():
+					var fi: Vector3i = session.face_indices(face_idx)
+					for v: int in [fi.x, fi.y, fi.z]:
+						if v >= 0 and v < n and not _array_has_int(vertex_indices, v):
+							vertex_indices.push_back(v)
+	return paint_vertices(session, vertex_indices, color)
+
+
 static func paint_vertices(session, indices: PackedInt32Array, color: Color) -> bool:
 	if not session.has_target() or indices.is_empty():
 		return false

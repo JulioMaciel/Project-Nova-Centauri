@@ -353,6 +353,8 @@ func _on_preview_button_toggled(pressed: bool, preview_mode: int) -> void:
 		return
 	if pressed:
 		_session.set_preview_mode(preview_mode)
+		if preview_mode == PREVIEW_PAINT and _session.has_selection():
+			PaintTools.paint_selection(_session, _session.paint_color)
 	elif _session.preview_mode == preview_mode:
 		_session.set_preview_mode(PREVIEW_NONE)
 
@@ -409,6 +411,12 @@ func _on_merge_pressed() -> void:
 	GeometryOps.merge_selected_verts(_session)
 
 
+func _on_weld_pressed() -> void:
+	if not _ensure_context(MODE_VERTEX, REQ_LAYER_ANY):
+		return
+	GeometryOps.weld_selected_verts(_session)
+
+
 func _on_split_pressed() -> void:
 	if not _ensure_context(MODE_VERTEX, REQ_LAYER_BLENDER):
 		return
@@ -416,7 +424,7 @@ func _on_split_pressed() -> void:
 
 
 func _on_triangle_cut_pressed() -> void:
-	if not _ensure_context(REQ_MODE_ANY, REQ_LAYER_BLENDER):
+	if not _ensure_context(MODE_FACE, REQ_LAYER_BLENDER):
 		return
 	GeometryOps.triangle_cut(_session)
 

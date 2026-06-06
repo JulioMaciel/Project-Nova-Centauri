@@ -593,6 +593,7 @@ func _build_left_island(canvas_stack: Control) -> void:
 	_tools_box.add_child(HSeparator.new())
 	_add_action_tool("lock", "Lock", "Lock", "Lock selected vertices so drag and nudge can't move them (L)", Callable(_host, "_on_lock_toggle_pressed"))
 	_add_action_tool("merge", "ToolConnect", "Merge", "Merge selected vertices into a single vertex (M)", Callable(_host, "_on_merge_pressed"))
+	_add_action_tool("weld", "MergeFromScene", "Weld", "Weld selected vertices that share the same position — faces keep their shape, coincident verts become a single shared vertex", Callable(_host, "_on_weld_pressed"))
 	_add_action_tool("split", "EditAddRemove", "Split", "Duplicate selected vertices to split them apart", Callable(_host, "_on_split_pressed"))
 	_add_action_tool("fill_v", "OneWayTile", "Fill (Verts)", "Create a triangle from 3 selected vertices", Callable(_host, "_on_fill_v_pressed"))
 	_add_action_tool("fill_e", "Bucket", "Fill (Edges)", "Create a triangle from 2 selected edges (the third vertex is inferred)", Callable(_host, "_on_fill_e_pressed"))

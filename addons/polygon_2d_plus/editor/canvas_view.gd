@@ -891,8 +891,8 @@ func _draw_edges() -> void:
 			draw_line(a, b, select_color, select_width)
 		elif hov_edge == e and not is_right_edge:
 			draw_line(a, b, hover_color, hover_width)
-		elif show_edges:
-			var col := base_color if on_active else Color(base_color.r, base_color.g, base_color.b, base_color.a * EDGE_NON_ACTIVE_ALPHA)
+		elif show_edges and on_active:
+			var col := base_color
 			if is_right_edge:
 				col = Color(col.r, col.g, col.b, col.a * MIRROR_READONLY_ALPHA)
 			draw_line(a, b, col, base_width)
